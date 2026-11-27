@@ -42,6 +42,7 @@ Run flags: --seconds N (guest time), --wall-seconds N (host time), --instruction
 --patch FILE, --stub NAME@ADDR=VALUE..., --discovery, --cpu-backend unicorn|dynarmic, and for XP5\n\
 --manifest FILE, --watch-pcs ADDR[,ADDR...], --watch-writes ADDR:LEN[,...], --dump ADDR:LEN[;...],\n\
 --hash ADDR:LEN[;...].\n\
+XP5 --poke-at-pc PC:ADDR=VALUE[/SIZE][#N][,...] applies a debugger write before an instruction; repeatable, default size 4.\n\
 --gui opens the desktop window connected to the session.\n\
 boot prints a JSON report; it exits 0 at REC (EXR II, XP5) or at the end of the run, 2 at a stopped\n\
 frontier.\n\n\
@@ -137,6 +138,7 @@ struct RunFlags {
     discovery: bool,
     manifest: Option<String>,
     watch_pcs: Option<String>,
+    pc_pokes: Vec<String>,
     watch_writes: Option<String>,
     dump: Option<String>,
     hash: Option<String>,
@@ -158,7 +160,7 @@ enum Command {
 }
 
 /// Flags that take a value; `--gui` and `--discovery` are switches.
-const VALUED: [&str; 23] = [
+const VALUED: [&str; 24] = [
     "--camera",
     "--actions",
     "--seconds",
@@ -178,6 +180,7 @@ const VALUED: [&str; 23] = [
     "--stub",
     "--manifest",
     "--watch-pcs",
+    "--poke-at-pc",
     "--watch-writes",
     "--dump",
     "--hash",
@@ -242,14 +245,14 @@ fn parse_command(args: impl Iterator<Item = OsString>) -> Result<Option<Command>
                     return Err(format!("duplicate option: {key}"));
                 }
             }
-            "--mod" | "--stub" => {
+            "--mod" | "--stub" | "--poke-at-pc" => {
                 let text = value
                     .into_string()
                     .map_err(|_| format!("{key} must be UTF-8"))?;
-                if key == "--mod" {
-                    run.mods.push(text);
-                } else {
-                    run.stubs.push(text);
+                match key.as_str() {
+                    "--mod" => run.mods.push(text),
+                    "--stub" => run.stubs.push(text),
+                    _ => run.pc_pokes.push(text),
                 }
             }
             _ => {
@@ -665,6 +668,7 @@ fn run_exr2(boot_options: Boot) -> Result<Outcome, String> {
         &[
             ("manifest", run.manifest.is_some()),
             ("watch_pcs", run.watch_pcs.is_some()),
+            ("poke-at-pc", !run.pc_pokes.is_empty()),
             ("watch_writes", run.watch_writes.is_some()),
             ("dump", run.dump.is_some()),
             ("hash", run.hash.is_some()),
@@ -897,6 +901,7 @@ fn run_xp5(boot_options: Boot) -> Result<Outcome, String> {
             .iter()
             .map(|(at, address, value)| format!("{address:#x}={value:#x}@{at}"))
             .collect(),
+        pc_pokes: run_options.pc_pokes.clone(),
         press: boot_options.actions.taps(),
         settings: (!boot_options.actions.positions.is_empty())
             .then(|| boot_options.actions.positions.join(",")),
@@ -945,6 +950,7 @@ fn run_application(options: Boot) -> Result<Outcome, String> {
         &[
             ("manifest", run.manifest.is_some()),
             ("watch_pcs", run.watch_pcs.is_some()),
+            ("poke-at-pc", !run.pc_pokes.is_empty()),
             ("watch_writes", run.watch_writes.is_some()),
             ("dump", run.dump.is_some()),
             ("hash", run.hash.is_some()),
@@ -1363,6 +1369,10 @@ mod tests {
                 "a",
                 "--mod",
                 "b",
+                "--poke-at-pc",
+                "0x1000:0x2000=1",
+                "--poke-at-pc",
+                "0x1000:0x2004=2#3",
                 "--discovery",
             ]))
             .unwrap(),
@@ -1378,6 +1388,7 @@ mod tests {
             })
         );
         assert_eq!(boot.run.mods, ["a", "b"]);
+        assert_eq!(boot.run.pc_pokes, ["0x1000:0x2000=1", "0x1000:0x2004=2#3"]);
         assert!(boot.run.discovery);
         assert!(parse_command(args(&["boot", "--camera", "a", "--seconds", "-1"])).is_err());
         assert!(parse_command(args(&["boot", "--camera", "a", "--trace-limit", "3"])).is_err());

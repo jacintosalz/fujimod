@@ -126,6 +126,7 @@ pub struct Run {
     /// Plug an HDMI sink into the body's HDMI connector this many guest milliseconds after start.
     pub hdmi_connect_at_ms: Option<u64>,
     pub pokes: Vec<String>,
+    pub pc_pokes: Vec<String>,
     pub press: Option<String>,
     /// Timed dial and switch positions: `CONTROL=POSITION[@MS][,...]`.
     pub settings: Option<String>,
@@ -181,6 +182,7 @@ impl Run {
             gpio: None,
             hdmi_connect_at_ms: None,
             pokes: Vec::new(),
+            pc_pokes: Vec::new(),
             press: None,
             settings: None,
             camera_settings: std::collections::BTreeMap::new(),
@@ -293,6 +295,7 @@ impl RunHost {
             gpio: gpio_spec,
             hdmi_connect_at_ms,
             pokes,
+            pc_pokes,
             press,
             settings,
             camera_settings,
@@ -425,6 +428,14 @@ impl RunHost {
             session.board.watch_pcs(&watch_pcs)?;
             session.board.watch_writes(&watch_writes)?;
         }
+        let pc_pokes = pc_pokes
+            .iter()
+            .map(|spec| crate::host::parse_pc_pokes(spec))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        session.board.poke_at_pcs(&pc_pokes, ticks_per_second)?;
         let trace = pc_trace
             .as_ref()
             .map(|output| output.begin(&session))

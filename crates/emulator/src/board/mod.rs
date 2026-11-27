@@ -37,6 +37,8 @@ pub mod observation;
 #[cfg(test)]
 mod observation_tests;
 mod observe;
+mod pc_poke;
+pub use pc_poke::PcPoke;
 mod poll_loops;
 pub mod preservation;
 #[cfg(test)]
@@ -530,6 +532,8 @@ pub struct Board {
     // Native hooks hold raw pointers into each box; boxing keeps them stable as the Vec grows.
     #[allow(clippy::vec_box)]
     watches: Vec<Box<observe::Watch>>,
+    #[allow(clippy::vec_box)]
+    poke_watches: Vec<Box<pc_poke::Watch>>,
     entries: Rc<RefCell<observe::Entries>>,
     // Native hooks hold raw pointers into each box; boxing keeps them stable as the Vec grows.
     #[allow(clippy::vec_box)]
@@ -789,6 +793,7 @@ impl Board {
             mappings: vec![],
             read_set: RefCell::new(None),
             watches: vec![],
+            poke_watches: vec![],
             entries: Default::default(),
             discovery_stub_contexts: vec![],
             translation_cache_size_bytes: 0,

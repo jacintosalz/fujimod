@@ -633,3 +633,69 @@ mod tests {
         assert_eq!(limits.stop_reason(&session), None);
     }
 }
+
+/// Parse comma-separated debugger writes triggered before instruction execution.
+pub fn parse_pc_pokes(spec: &str) -> Result<Vec<fujimod_emulator::board::PcPoke>, String> {
+    spec.split(',')
+        .map(|item| {
+            let (write, hit) = match item.split_once('#') {
+                Some((write, hit)) => (write, Some(parse_number(hit)?)),
+                None => (item, None),
+            };
+            let (write, size) = match write.split_once('/') {
+                Some((write, size)) => (
+                    write,
+                    u8::try_from(parse_number(size)?).map_err(|_| "invalid PC poke size")?,
+                ),
+                None => (write, 4),
+            };
+            let (pc, write) = write
+                .split_once(':')
+                .ok_or("--poke-at-pc needs PC:ADDR=VALUE[/SIZE][#N]")?;
+            let (address, value) = write
+                .split_once('=')
+                .ok_or("--poke-at-pc needs PC:ADDR=VALUE[/SIZE][#N]")?;
+            let poke = fujimod_emulator::board::PcPoke {
+                pc: parse_number(pc)?,
+                address: parse_number(address)?,
+                value: parse_number(value)?,
+                size,
+                hit,
+            };
+            poke.validate()?;
+            Ok(poke)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn parse_pc_pokes_specs() {
+    let pokes =
+        parse_pc_pokes("0x1000:0x2000=2000/2#3,4:8=0xff/1,8:16=9,12:24=0xffffffffffffffff/8")
+            .unwrap();
+    assert_eq!(
+        (
+            pokes[0].pc,
+            pokes[0].address,
+            pokes[0].value,
+            pokes[0].size,
+            pokes[0].hit
+        ),
+        (0x1000, 0x2000, 2000, 2, Some(3))
+    );
+    assert_eq!((pokes[1].size, pokes[2].size, pokes[3].size), (1, 4, 8));
+    for bad in [
+        "",
+        "2:2=3/3",
+        "2:2=256/1",
+        "2:2=3#0",
+        "2:2=3#",
+        "x:2=3",
+        "2:2=3,",
+        "2:2=3/2#1#2",
+        "1:2=3",
+    ] {
+        assert!(parse_pc_pokes(bad).is_err(), "{bad}");
+    }
+}

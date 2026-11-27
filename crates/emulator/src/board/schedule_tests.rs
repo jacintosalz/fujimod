@@ -701,3 +701,61 @@ fn two_busy_cores_advance_guest_time_in_parallel_and_one_times_as_before() {
         assert_eq!(one.instruction_counts(), [N, 0]);
     }
 }
+
+#[test]
+fn pc_pokes_reach_guest_before_instruction_and_count_hits() {
+    let (mut board, _) = board(false);
+    // ldr r0,[pc,#8]; ldr r1,[r0]; b .; padding; address
+    let code: Vec<u8> = [0xe59f0008u32, 0xe5901000, 0xeafffffe, 0, 0x3000]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    board.write_memory(0, 0x1000, &code).unwrap();
+    board
+        .poke_at_pcs(
+            &[super::PcPoke {
+                pc: 0x1004,
+                address: 0x3000,
+                value: 0x12345678,
+                size: 4,
+                hit: None,
+            }],
+            1,
+        )
+        .unwrap();
+    board.run_for_instructions(4, 50).unwrap();
+    assert_eq!(
+        board
+            .read_register(0, fujimod_emulator_cpu::arm::CORE[1])
+            .unwrap(),
+        0x12345678
+    );
+}
+
+#[test]
+fn pc_pokes_count_and_apply_in_order() {
+    let (mut board, _) = board(false);
+    board
+        .write_memory(0, 0x1000, &0xeafffffeu32.to_le_bytes())
+        .unwrap();
+    let poke = |value, hit| super::PcPoke {
+        pc: 0x1000,
+        address: 0x3000,
+        value,
+        size: 2,
+        hit,
+    };
+    board
+        .poke_at_pcs(&[poke(1, None), poke(0x1234, Some(2))], 1)
+        .unwrap();
+    board.run_for_instructions(1, 50).unwrap();
+    let mut bytes = [0u8; 2];
+    board.read_memory(0, 0x3000, &mut bytes).unwrap();
+    assert_eq!(bytes, [1, 0]);
+    board.run_for_instructions(1, 50).unwrap();
+    board.read_memory(0, 0x3000, &mut bytes).unwrap();
+    assert_eq!(bytes, [0x34, 0x12]);
+    board.run_for_instructions(1, 50).unwrap();
+    board.read_memory(0, 0x3000, &mut bytes).unwrap();
+    assert_eq!(bytes, [1, 0]);
+}

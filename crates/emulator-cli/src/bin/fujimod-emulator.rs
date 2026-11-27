@@ -48,6 +48,7 @@ XP4 application-profile --camera-settings NAME=VALUE[,...] writes the values int
 journal record of the plan's NOR and seals it again (a record with no copy takes the one built from the update).\n\
 XP5 --watch-writes logs each CPU store, DMA and host write into the physical ranges to stderr (needs --engine unicorn).\n\
 XP5 --poke also takes ADDR=U32@MS: the word is written MS guest milliseconds after the run starts.\n\
+XP5 --poke-at-pc PC:ADDR=VALUE[/SIZE][#N][,...] applies a debugger write before an instruction; repeatable, default size 4.\n\
 Application-profile startup: --application-plan FILE. Its --keys and --press drive the key's GPIO contact or,\n\
 for a key read as one ADC band, the middle of that band; configuration bounds come from the block the firmware has loaded.\n\
 A press of a command dial's step key (X-T3: CMD_RIGHT/CMD_LEFT rear, CMD2_R/CMD2_L front) turns that dial one edge.\n\
@@ -75,7 +76,7 @@ open boots to REC, prints a JSON report of the firmware, boot, stage and engine,
 --gui opens the desktop window on the opened session before the report.\n";
 
 /// Options that take a value, in help order; `--discovery` and `--gui` are flags.
-const VALUED: [&str; 46] = [
+const VALUED: [&str; 47] = [
     "--configuration",
     "--overlay",
     "--engine",
@@ -115,6 +116,7 @@ const VALUED: [&str; 46] = [
     "--gpio",
     "--hdmi-connect-at",
     "--poke",
+    "--poke-at-pc",
     "--press",
     "--set",
     "--camera-settings",
@@ -134,6 +136,7 @@ struct Boot {
     card_files: Vec<String>,
     second_card_files: Vec<String>,
     pokes: Vec<String>,
+    pc_pokes: Vec<String>,
     discovery: bool,
     gui: bool,
 }
@@ -158,6 +161,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Boot>, String> {
         card_files: Vec::new(),
         second_card_files: Vec::new(),
         pokes: Vec::new(),
+        pc_pokes: Vec::new(),
         discovery: false,
         gui: false,
     };
@@ -193,6 +197,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Boot>, String> {
             "--card-file" => boot.card_files.push(text(value, "card file")?),
             "--card-file-2" => boot.second_card_files.push(text(value, "card file")?),
             "--poke" => boot.pokes.push(text(value, "memory write")?),
+            "--poke-at-pc" => boot
+                .pc_pokes
+                .push(text(value, "instruction-triggered memory write")?),
             "--overlay" => {
                 let id = text(value, "overlay ID")?;
                 if boot.overlays.contains(&id) {
@@ -551,6 +558,9 @@ fn run_exr2(
     mut boot_options: Boot,
     mut resolved: ResolvedConfiguration,
 ) -> Result<Outcome, String> {
+    if !boot_options.pc_pokes.is_empty() {
+        return Err("--poke-at-pc requires XP5 boot".into());
+    }
     boot_options.refuse(
         "EXR II",
         &[
@@ -792,6 +802,7 @@ fn run_xp5(mut boot_options: Boot, resolved: ResolvedConfiguration) -> Result<Ou
             })
             .transpose()?,
         pokes: std::mem::take(&mut boot_options.pokes),
+        pc_pokes: std::mem::take(&mut boot_options.pc_pokes),
         press: boot_options.text("--press")?,
         settings: boot_options.text("--set")?,
         camera_settings: camera_settings(boot_options.text("--camera-settings")?.as_deref())?,
@@ -847,6 +858,9 @@ fn run_xp5(mut boot_options: Boot, resolved: ResolvedConfiguration) -> Result<Ou
 fn run_application(mut options: Boot, resolved: ResolvedConfiguration) -> Result<Outcome, String> {
     options.refuse("application-profile", &["--set"])?;
     options.refuse_second_card("application-profile")?;
+    if !options.pc_pokes.is_empty() {
+        return Err("--poke-at-pc requires XP5 boot".into());
+    }
     let request = boot::application::Startup {
         update: PathBuf::from(options.required("--update")?).into(),
         plan: options.required("--application-plan")?.into(),

@@ -29,6 +29,12 @@ pub trait Endpoint: Send {
             self.name()
         ))
     }
+    /// Validate a pending frame without restoring or changing the live part.
+    /// Parts whose admission depends on mutable state must use the saved state.
+    fn validate_checkpoint_frame(&self, saved: &Checkpoint, frame: Frame) -> Result<(), String> {
+        self.validate_checkpoint(saved)?;
+        self.validate(frame)
+    }
     fn restore_checkpoint(&mut self, _: &Checkpoint) -> Result<(), String> {
         Err(format!(
             "{} has no exact checkpoint implementation",
@@ -151,11 +157,11 @@ impl Wire for Dedicated {
         self.0.restore_checkpoint(part)
     }
     fn validate_pending(&self, saved: &Checkpoint, token: u64, frame: Frame) -> Result<(), String> {
-        self.validate_checkpoint(saved)?;
         if token != 0 {
             return Err("invalid dedicated pending serial token".into());
         }
-        self.0.validate(frame)
+        self.0
+            .validate_checkpoint_frame(self.part_checkpoint(saved)?, frame)
     }
     fn begin(&mut self, frame: Frame) -> Result<u64, String> {
         self.0.validate(frame)?;

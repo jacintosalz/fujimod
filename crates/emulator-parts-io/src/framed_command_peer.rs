@@ -18,6 +18,7 @@
 //! are refused. Reply timing is not modeled: each byte is answered as it
 //! shifts.
 use super::serial::{Endpoint, Frame};
+use fujimod_emulator_devices::checkpoint::Checkpoint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -87,13 +88,37 @@ impl Peer {
             },
         })
     }
-    fn refusal(&self, word: u32) -> Option<String> {
+    fn validate_state(state: &State) -> Result<(), String> {
+        if state.shifted > 3
+            || state.sequence > 7
+            || state.received >> (8 * u32::from(state.shifted)) != 0
+            || !checked(state.own)
+            || state.own & 1 << 27 != 0
+        {
+            return Err("invalid framed command peer checkpoint state".into());
+        }
+        Ok(())
+    }
+
+    fn decode_checkpoint(&self, saved: &Checkpoint) -> Result<State, String> {
+        let (initial_frame, state): (u32, State) = saved.decode(self.name())?;
+        if initial_frame != self.initial_frame
+            || !saved.children().is_empty()
+            || !saved.blobs().is_empty()
+        {
+            return Err("framed command peer checkpoint differs from its wiring".into());
+        }
+        Self::validate_state(&state)?;
+        Ok(state)
+    }
+
+    fn refusal(state: &State, word: u32) -> Option<String> {
         if RESYNC.contains(&word) {
             return Some(format!(
                 "framed command link resynchronization {word:#010x} is unmodeled"
             ));
         }
-        match self.state.half {
+        match state.half {
             Half::Frame if word & 1 << 27 != 0 || !checked(word) => Some(format!(
                 "framed command link word {word:#010x} is not a frame"
             )),
@@ -103,21 +128,25 @@ impl Peer {
             _ => None,
         }
     }
+
+    fn validate_frame(state: &State, frame: Frame) -> Result<(), String> {
+        if frame.bits != 8 || frame.mode != 3 || frame.word > 255 {
+            return Err("framed command link requires 8-bit mode 3 bytes".into());
+        }
+        if state.shifted == 3
+            && let Some(refusal) = Self::refusal(state, state.received << 8 | u32::from(frame.word))
+        {
+            return Err(refusal);
+        }
+        Ok(())
+    }
 }
 impl Endpoint for Peer {
     fn name(&self) -> &'static str {
         "framed-command-peer"
     }
     fn validate(&self, frame: Frame) -> Result<(), String> {
-        if frame.bits != 8 || frame.mode != 3 || frame.word > 255 {
-            return Err("framed command link requires 8-bit mode 3 bytes".into());
-        }
-        if self.state.shifted == 3
-            && let Some(refusal) = self.refusal(self.state.received << 8 | u32::from(frame.word))
-        {
-            return Err(refusal);
-        }
-        Ok(())
+        Self::validate_frame(&self.state, frame)
     }
     /// The link has no chip select, so a transaction never restarts a word.
     fn reset_transaction(&mut self) {}
@@ -147,6 +176,19 @@ impl Endpoint for Peer {
         }
         reply as u16
     }
+    fn checkpoint(&self) -> Result<Checkpoint, String> {
+        Checkpoint::encode(self.name(), &(self.initial_frame, &self.state))
+    }
+    fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
+        self.decode_checkpoint(saved).map(drop)
+    }
+    fn validate_checkpoint_frame(&self, saved: &Checkpoint, frame: Frame) -> Result<(), String> {
+        Self::validate_frame(&self.decode_checkpoint(saved)?, frame)
+    }
+    fn restore_checkpoint(&mut self, saved: &Checkpoint) -> Result<(), String> {
+        self.state = self.decode_checkpoint(saved)?;
+        Ok(())
+    }
     fn save(&self) -> Value {
         json!({"initial_frame": self.initial_frame, "state": self.state})
     }
@@ -155,14 +197,7 @@ impl Endpoint for Peer {
             return Err("framed command peer initial frame differs".into());
         }
         let state: State = serde_json::from_value(v["state"].clone()).map_err(|e| e.to_string())?;
-        if state.shifted > 3
-            || state.sequence > 7
-            || state.received >> (8 * u32::from(state.shifted)) != 0
-            || !checked(state.own)
-            || state.own & 1 << 27 != 0
-        {
-            return Err("invalid framed command peer checkpoint state".into());
-        }
+        Self::validate_state(&state)?;
         self.state = state;
         Ok(())
     }
@@ -171,6 +206,7 @@ impl Endpoint for Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serial::{Dedicated, Wire};
 
     // Words measured on an X-H2S in idle REC: the peer's frame and its
     // acknowledgments of the master's empty frame with sequence 2 and 1.
@@ -284,5 +320,77 @@ mod tests {
         copy.restore(&part.save()).unwrap();
         assert_eq!(copy.save(), part.save());
         assert!(Peer::new(0).unwrap().restore(&part.save()).is_err());
+    }
+
+    #[test]
+    fn exact_checkpoint_resumes_a_pending_acknowledgment_byte() {
+        let mut peer = Peer::new(IDLE).unwrap();
+        word(&mut peer, 0).unwrap();
+        word(&mut peer, acknowledgment(IDLE, 0)).unwrap();
+        let command = 0x500 | check(0x500) << 1;
+        assert_eq!(word(&mut peer, command).unwrap(), IDLE);
+        let mut wire = Dedicated(Box::new(peer));
+        let ack = acknowledgment(IDLE, 0).to_be_bytes().map(|byte| Frame {
+            bits: 8,
+            mode: 3,
+            word: byte.into(),
+        });
+        let last = ack[3];
+        for frame in &ack[..3] {
+            let token = wire.begin(*frame).unwrap();
+            wire.finish(token, *frame, 0).unwrap();
+        }
+        let token = wire.begin(last).unwrap();
+        let saved = wire.checkpoint().unwrap();
+
+        // The live peer is instead waiting for the last byte of a frame.
+        let mut restored = Dedicated(Box::new(Peer::new(IDLE).unwrap()));
+        let zero = Frame { word: 0, ..last };
+        for _ in 0..3 {
+            let token = restored.begin(zero).unwrap();
+            restored.finish(token, zero, 0).unwrap();
+        }
+        assert!(restored.begin(last).is_err());
+        assert!(restored.validate_pending(&saved, token + 1, last).is_err());
+        assert!(restored.validate_pending(&saved, token, zero).is_err());
+        restored.validate_pending(&saved, token, last).unwrap();
+        restored.restore_checkpoint(&saved).unwrap();
+        assert_eq!(restored.checkpoint().unwrap(), saved);
+
+        let reply = acknowledgment(command, 1) as u8;
+        assert_eq!(restored.finish(token, last, 1).unwrap(), u16::from(reply));
+        assert_eq!(wire.finish(token, last, 1).unwrap(), u16::from(reply));
+        assert_eq!(restored.checkpoint().unwrap(), wire.checkpoint().unwrap());
+        for expected in command.to_be_bytes() {
+            let token = restored.begin(zero).unwrap();
+            assert_eq!(
+                restored.finish(token, zero, 2).unwrap(),
+                u16::from(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn exact_checkpoint_rejects_bad_state_or_wiring_without_mutation() {
+        let mut peer = Peer::new(IDLE).unwrap();
+        let before = peer.checkpoint().unwrap();
+        let invalid = Checkpoint::encode(
+            peer.name(),
+            &(
+                IDLE,
+                State {
+                    shifted: 4,
+                    ..State::default()
+                },
+            ),
+        )
+        .unwrap();
+        let different_wiring = Peer::new(0).unwrap().checkpoint().unwrap();
+        let unexpected_child = before.clone().with_children(vec![before.clone()]);
+        for saved in [invalid, different_wiring, unexpected_child] {
+            assert!(peer.validate_checkpoint(&saved).is_err());
+            assert!(peer.restore_checkpoint(&saved).is_err());
+            assert_eq!(peer.checkpoint().unwrap(), before);
+        }
     }
 }

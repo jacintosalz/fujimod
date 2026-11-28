@@ -1,5 +1,4 @@
 update_sha256 = "6f9d3d86e5a93ffc3666712e31c9bb83cb798bfaec581fa27fc5a21882546d58"
-verification = []
 
 [[sections]]
 name = "loader-00060274"
@@ -24,3 +23,13 @@ size = 15515648
 dat_offset = 8651380
 encoding = "method4"
 sha256 = "43c2f52fa0ace6829feb1dae8bc9278f8636bb00652dfdfdad35bfb8bed060fa"
+
+# The stock loader materializes this display module at its runtime address.
+# The mod preflight authenticates its words from the caller's update.
+[[verification]]
+name = "stream-00f40274"
+address = 84398080
+size = 14876672
+dat_offset = 15991412
+encoding = "method4"
+sha256 = "1ff25946d4c1baf8d45c358480f4bae3a78a8ff932a4c5673c2bb5aea1340048"

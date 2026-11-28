@@ -1137,6 +1137,7 @@ class BodyBoard(TypedDict, total=False):
     control_bus_order: NotRequired[list[str] | None]
     controllers: NotRequired[HardwareControllerModels | None]
     counter_feedback: NotRequired[str | None]
+    display_mix: NotRequired[dict[str, DisplayMixOrder]]
     dram_basis: Required[str]
     encoders: NotRequired[list[HardwareEncoder] | None]
     face_register_mode: NotRequired[str | None]
@@ -2733,6 +2734,9 @@ class DisplayAssembly(TypedDict, total=False):
     connection_id: Required[str]
     part_id: Required[str]
     route: NotRequired[SerialRoute | None]
+
+
+type DisplayMixOrder = Literal["matrix-before-curve", "curve-before-matrix"]
 
 
 type DisplayOrientation = Literal["landscape", "portrait", "tilting"]

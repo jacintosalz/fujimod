@@ -262,6 +262,9 @@ impl BodyHardware {
             if let Some(graph) = &board.graph {
                 graph.validate()?;
             }
+            for id in board.display_mix.keys() {
+                fujimod_catalog_identity::validate_id(id)?;
+            }
             for (id, inputs) in &board.native_device_inputs {
                 fujimod_catalog_identity::validate_id(id)?;
                 inputs.validate()?;

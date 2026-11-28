@@ -3758,6 +3758,13 @@
             "null"
           ]
         },
+        "display_mix": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DisplayMixOrder"
+          },
+          "description": "Opt-in order of RGB MIX stages per XP5 display block.",
+          "type": "object"
+        },
         "dram_basis": {
           "description": "Declared dram basis.",
           "type": "string"
@@ -9122,6 +9129,21 @@
         "connection_id"
       ],
       "type": "object"
+    },
+    "DisplayMixOrder": {
+      "description": "Experimental ordering of the display's RGB MIX stages.",
+      "oneOf": [
+        {
+          "const": "matrix-before-curve",
+          "description": "Apply the RGB matrix before both inverse and forward gamma.",
+          "type": "string"
+        },
+        {
+          "const": "curve-before-matrix",
+          "description": "Apply both gamma stages before the RGB matrix.",
+          "type": "string"
+        }
+      ]
     },
     "EncoderLevels": {
       "additionalProperties": false,

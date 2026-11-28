@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::{Arc, RwLock};
 
+mod mix;
+pub use mix::MixOrder;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
     regs: Vec<u32>,
@@ -20,6 +23,8 @@ struct State {
     deadline: Option<u64>,
     frames: u64,
     last_rgba: Vec<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mix_matrix_programmed: bool,
 }
 #[derive(Debug)]
 struct Timing {
@@ -38,6 +43,8 @@ pub struct Config {
     pub period_ns: Option<u64>,
     /// Diagnostic transport overrides; converter transport is the default.
     pub raw_formats: [Option<PixelOrder>; 4],
+    /// Evaluate the RGB MIX registers on composed scanout when present.
+    pub mix_order: Option<MixOrder>,
 }
 struct DisplayFastView {
     regs: Vec<u32>,
@@ -50,6 +57,7 @@ pub struct Display {
     period_ns: Option<u64>,
     clocks: Clocks,
     formats: [Option<PixelOrder>; 4],
+    mix: Option<mix::Mix>,
     needs_publication: bool,
     blank: Option<(u32, u32)>,
     input: Option<(u32, u32, Vec<raster::Snapshot>)>,
@@ -82,10 +90,12 @@ impl Display {
                 deadline: None,
                 frames: 0,
                 last_rgba: Vec::new(),
+                mix_matrix_programmed: false,
             },
             fast_view,
             period_ns: config.period_ns,
             formats: config.raw_formats,
+            mix: config.mix_order.map(mix::Mix::new),
             clocks,
             needs_publication: true,
             blank: None,
@@ -206,6 +216,16 @@ impl Display {
         if width > 8192 || height > 8192 {
             return Err("scanout canvas exceeds8192".into());
         }
+        if let Some(mix) = &mut self.mix
+            && mix.update(
+                self.bank,
+                &self.state.regs,
+                self.state.mix_matrix_programmed,
+            )
+        {
+            self.blank = None;
+            self.input = None;
+        }
         let blank = planes.is_empty();
         if blank && self.blank == Some((width, height)) {
             return Ok(());
@@ -230,6 +250,9 @@ impl Display {
         }
         for p in &captured {
             raster::composite_snapshot(p, width, height, &mut rgba)?;
+        }
+        if let Some(mix) = &self.mix {
+            mix.apply(&mut rgba);
         }
         self.input = Some((width, height, captured));
         let changed = rgba != self.state.last_rgba;
@@ -374,6 +397,9 @@ impl Device for Display {
         }
         self.state.regs[o as usize / 4] = v;
         self.publish_fast_reg(o as usize / 4, v);
+        if self.mix.is_some() && mix::is_matrix_register(self.bank, o) {
+            self.state.mix_matrix_programmed = true;
+        }
         if matches!(o, 8 | 0x14 | 0x18 | 0x20 | 0x24 | 0x28) {
             self.status(cx);
         }
@@ -645,6 +671,9 @@ mod tests {
         assert_eq!(cx.refusal(), None);
     }
     fn setup(bank: usize) -> (Display, OutputHost) {
+        setup_with_mix(bank, None)
+    }
+    fn setup_with_mix(bank: usize, mix_order: Option<MixOrder>) -> (Display, OutputHost) {
         let mut h = OutputHost {
             ram: vec![0; 256],
             ..Default::default()
@@ -660,6 +689,7 @@ mod tests {
             Config {
                 period_ns: Some(30_000_000),
                 raw_formats: [Some(PixelOrder::Bgra), None, None, None],
+                mix_order,
             },
         )
         .unwrap();
@@ -681,6 +711,73 @@ mod tests {
         }
         (d, h)
     }
+    #[test]
+    fn mix_registers_change_composed_scanout_on_both_banks() {
+        for (bank, matrix, inverse, red_width, red_samples) in [
+            (0, 0x638, 0x668, 0x6b0, 0x6c8),
+            (1, 0x600, 0x654, 0x69c, 0x6b4),
+        ] {
+            for (order, expected) in [
+                (None, [255, 0, 0, 255]),
+                (Some(MixOrder::MatrixBeforeCurve), [255, 255, 0, 255]),
+                (Some(MixOrder::CurveBeforeMatrix), [0, 255, 0, 255]),
+            ] {
+                let (mut d, mut h) = setup_with_mix(bank, order);
+                let base = d.base();
+                let osd_buffer = if bank == 0 { 0x54 } else { 0x5c };
+                write(&mut d, &mut h, base + osd_buffer, 0);
+                let scan = |d: &mut Display, h: &mut OutputHost| {
+                    d.scanout(&mut Cx::new(h, 0, 0, 0)).unwrap();
+                };
+                scan(&mut d, &mut h);
+                assert_eq!(&h.frames[0].rgba[..4], &[255, 0, 0, 255]);
+                // Swap red and green. Reserved bits in each second word are ignored.
+                for (i, value) in [0x0400_0000, 0xfabc_f000, 0x400, 0, 0, 0x400]
+                    .into_iter()
+                    .enumerate()
+                {
+                    write(&mut d, &mut h, base + matrix + 4 * i as u64, value);
+                }
+                // Widths 256, 256, 128, 128, 64, 64, 32, 32, 32, 32.
+                write(&mut d, &mut h, base + red_width, 0x4455_6677);
+                write(&mut d, &mut h, base + red_width + 4, 0xff00_0044);
+                for i in 0..16 {
+                    write(&mut d, &mut h, base + red_samples + 4 * i, 0xafff_efff);
+                }
+                scan(&mut d, &mut h);
+                assert_eq!(&h.frames.last().unwrap().rgba[..4], &expected);
+                assert_eq!(h.frames.len(), if order.is_some() { 2 } else { 1 });
+                // Constant-zero inverse gamma acts even without a DMA change.
+                write(&mut d, &mut h, base + inverse, 0x4455_6677);
+                write(&mut d, &mut h, base + inverse + 4, 0x44);
+                scan(&mut d, &mut h);
+                let expected = match order {
+                    None | Some(MixOrder::MatrixBeforeCurve) => [255, 0, 0, 255],
+                    Some(MixOrder::CurveBeforeMatrix) => [0, 255, 0, 255],
+                };
+                let frame = h.frames.last().unwrap();
+                assert_eq!(&frame.rgba[..4], &expected);
+                assert_eq!(frame.sequence, if order.is_some() { 3 } else { 1 });
+                assert_eq!(&h.ram[36..40], &[0, 0, 255, 255]);
+                scan(&mut d, &mut h);
+                assert_eq!(h.frames.len(), if order.is_some() { 3 } else { 1 });
+            }
+        }
+    }
+
+    #[test]
+    fn programmed_zero_matrix_is_different_from_reset() {
+        let (mut d, mut h) = setup_with_mix(1, Some(MixOrder::MatrixBeforeCurve));
+        let scan = |d: &mut Display, h: &mut OutputHost| {
+            d.scanout(&mut Cx::new(h, 0, 0, 0)).unwrap();
+        };
+        scan(&mut d, &mut h);
+        let base = d.base();
+        write(&mut d, &mut h, base + 0x600, 0);
+        scan(&mut d, &mut h);
+        assert_eq!(&h.frames[1].rgba[..4], &[0, 0, 0, 255]);
+    }
+
     #[test]
     fn programmed_panel_timings_and_pll_cadence() {
         let clocks = Clocks::new();

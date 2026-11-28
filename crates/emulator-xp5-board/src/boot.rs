@@ -629,6 +629,20 @@ pub fn windows_from_blocks(
             return Err(format!("XP5 processor emulation names unknown block {id}"));
         }
     }
+    let display_mix = selection
+        .body
+        .hardware
+        .as_ref()
+        .and_then(|hardware| hardware.board.as_ref())
+        .map(|board| &board.display_mix);
+    for id in display_mix.into_iter().flat_map(|mix| mix.keys()) {
+        if !selection.soc.blocks.iter().any(|block| {
+            &block.id == id && matches!(block.device, Some(BlockDevice::Display { .. }))
+        }) {
+            return Err(format!("XP5 display MIX names unknown display block {id}"));
+        }
+    }
+
     let mut devices = Vec::new();
     for block in &selection.soc.blocks {
         let Some(device) = &block.device else {
@@ -649,6 +663,10 @@ pub fn windows_from_blocks(
             memory,
         )? {
             let mut options = options;
+            if let Some(order) = display_mix.and_then(|mix| mix.get(&block.id)) {
+                let order = toml::Value::try_from(order).map_err(|e| e.to_string())?;
+                options.insert("mix_order".into(), order);
+            }
             if !options.contains_key("registers")
                 && block
                     .registers
@@ -2816,6 +2834,27 @@ mod dram_tests {
                 ])
             })
             .collect()
+    }
+
+    #[test]
+    fn mix_order_comes_from_each_body_display_block() {
+        for (configuration, expected) in
+            [("xh2s-730", Some("matrix-before-curve")), ("xt5-431", None)]
+        {
+            let resolved = ResolvedConfiguration::bundled(configuration).unwrap();
+            let windows = device_windows(&resolved, &catalog_dram(&resolved)).unwrap();
+            let orders: Vec<_> = windows
+                .iter()
+                .filter(|window| window.kind == "display")
+                .map(|window| {
+                    window
+                        .options
+                        .get("mix_order")
+                        .and_then(toml::Value::as_str)
+                })
+                .collect();
+            assert_eq!(orders, [expected; 2]);
+        }
     }
 
     #[test]

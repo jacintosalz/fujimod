@@ -921,6 +921,17 @@ pub struct Touch {
     pub ticks_per_second: u64,
 }
 
+/// Experimental ordering of the display's RGB MIX stages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum DisplayMixOrder {
+    /// Apply the RGB matrix before both inverse and forward gamma.
+    MatrixBeforeCurve,
+    /// Apply both gamma stages before the RGB matrix.
+    CurveBeforeMatrix,
+}
+
 /// A body's board: the one complete description of the hardware it models.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -929,6 +940,9 @@ pub struct BodyBoard {
     /// Body-specific device replacements on processor blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_overrides: Vec<BlockOverride>,
+    /// Opt-in order of RGB MIX stages per XP5 display block.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub display_mix: BTreeMap<String, DisplayMixOrder>,
     /// Firmware descriptor order of body devices; `sensor` refers to the installed sensor endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_bus_order: Option<Vec<String>>,

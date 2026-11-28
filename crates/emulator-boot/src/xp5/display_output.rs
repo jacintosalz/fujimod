@@ -12,6 +12,7 @@ pub(crate) fn configure(
     let valid = [
         "frame_dir",
         "frame_period_ns",
+        "mix_order",
         "raw_format0",
         "raw_format1",
         "raw_format2",
@@ -37,6 +38,11 @@ pub(crate) fn configure(
     };
     let mut config = Config {
         period_ns: number("frame_period_ns")?,
+        mix_order: options
+            .get("mix_order")
+            .map(|value| value.clone().try_into())
+            .transpose()
+            .map_err(|error| format!("invalid display MIX order: {error}"))?,
         ..Default::default()
     };
     for (n, format) in config.raw_formats.iter_mut().enumerate() {

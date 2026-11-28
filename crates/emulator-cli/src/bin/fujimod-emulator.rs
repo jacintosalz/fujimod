@@ -424,11 +424,11 @@ impl Actions {
     }
 
     /// Refuse the inputs a processor's runner does not schedule.
-    fn refuse(&self, generation: &str, timed_writes: bool, power: bool) -> Result<(), String> {
-        if !self.positions.is_empty() {
+    fn refuse(&self, generation: &str, xp5: bool, power: bool) -> Result<(), String> {
+        if !xp5 && !self.positions.is_empty() {
             return Err(format!("set actions need an XP5 run, not {generation}"));
         }
-        if self.hdmi_at_ms.is_some() {
+        if !xp5 && self.hdmi_at_ms.is_some() {
             return Err(format!(
                 "hdmi actions need an XP5 HDMI transmitter, not {generation}"
             ));
@@ -438,7 +438,7 @@ impl Actions {
                 "power_input actions need an XP4 run, not {generation}"
             ));
         }
-        if !timed_writes
+        if !xp5
             && (self.gpio.iter().any(|gpio| gpio.0 != 0)
                 || self.pokes.iter().any(|poke| poke.0 != 0))
         {
@@ -1441,6 +1441,19 @@ mod tests {
         ]))
         .unwrap();
         assert!(Actions::from_list(&misaligned.0).is_err());
+    }
+
+    #[test]
+    fn xp5_runner_accepts_its_set_and_hdmi_actions() {
+        let mut actions = Actions {
+            positions: vec!["mode=MOVIE@2000".into()],
+            hdmi_at_ms: Some(500),
+            ..Actions::default()
+        };
+        assert!(actions.refuse("XP5", true, false).is_ok());
+        assert!(actions.refuse("EXR II", false, false).is_err());
+        actions.positions.clear();
+        assert!(actions.refuse("application-profile", false, true).is_err());
     }
 
     #[test]

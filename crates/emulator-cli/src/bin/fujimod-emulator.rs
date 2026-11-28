@@ -424,8 +424,8 @@ impl Actions {
     }
 
     /// Refuse the inputs a processor's runner does not schedule.
-    fn refuse(&self, generation: &str, timed_writes: bool, power: bool) -> Result<(), String> {
-        if !self.positions.is_empty() {
+    fn refuse(&self, generation: &str, xp5_inputs: bool, power: bool) -> Result<(), String> {
+        if !xp5_inputs && !self.positions.is_empty() {
             return Err(format!("set actions need an XP5 run, not {generation}"));
         }
         if self.hdmi_at_ms.is_some() {
@@ -438,7 +438,7 @@ impl Actions {
                 "power_input actions need an XP4 run, not {generation}"
             ));
         }
-        if !timed_writes
+        if !xp5_inputs
             && (self.gpio.iter().any(|gpio| gpio.0 != 0)
                 || self.pokes.iter().any(|poke| poke.0 != 0))
         {
@@ -1441,6 +1441,20 @@ mod tests {
         ]))
         .unwrap();
         assert!(Actions::from_list(&misaligned.0).is_err());
+    }
+
+    #[test]
+    fn xp5_boot_accepts_scheduled_dial_positions() {
+        let actions: fujimod_camera::Actions = serde_json::from_value(serde_json::json!([
+            {"at_ms": 100, "set": {"control": "mode", "position": "C2"}},
+            {"at_ms": 250, "set": {"control": "mode", "position": "C1"}}
+        ]))
+        .unwrap();
+        let actions = Actions::from_list(&actions.0).unwrap();
+        assert_eq!(actions.positions, ["mode=C2@100", "mode=C1@250"]);
+        assert!(actions.refuse("XP5", true, false).is_ok());
+        assert!(actions.refuse("EXR II", false, false).is_err());
+        assert!(actions.refuse("application-profile", false, true).is_err());
     }
 
     #[test]

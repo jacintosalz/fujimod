@@ -3144,6 +3144,39 @@ mod gpio_feedback_tests {
         assert!(error.contains("exactly one GPIO pin"), "{error}");
     }
 
+    #[test]
+    fn xh2s_shutter_contacts_route_to_the_a53_interrupts() {
+        let resolved = resolved("xh2s-730");
+        let windows = device_windows(&resolved, &super::catalog_dram(&resolved)).unwrap();
+        let gpio = windows.iter().find(|window| window.kind == "gpio").unwrap();
+        assert_eq!(
+            serde_json::to_value(gpio.options.get("input_irqs")).unwrap(),
+            serde_json::json!([
+                {"port": 0, "pin": 0, "line": 116, "active_high": false},
+                {"port": 0, "pin": 1, "line": 117, "active_high": false},
+            ])
+        );
+    }
+
+    #[test]
+    fn xh2s_sd_host_uses_the_slot_two_detect_pad() {
+        let resolved = resolved("xh2s-730");
+        let slots = &resolved
+            .reference
+            .body
+            .hardware
+            .as_ref()
+            .unwrap()
+            .card_slots;
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].controller_id, "sd-host-0");
+        assert_eq!(slots[0].detect_connection_id, "sd-card-slot-2-detect");
+        assert_eq!(
+            sd_detect(&resolved).unwrap(),
+            serde_json::json!({"port": 11, "pin": 12, "active_high": false})
+        );
+    }
+
     fn sd_detect(resolved: &ResolvedConfiguration) -> Result<serde_json::Value, String> {
         let windows = device_windows(resolved, &super::catalog_dram(resolved))?;
         let host = windows

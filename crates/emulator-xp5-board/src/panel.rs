@@ -1029,6 +1029,28 @@ mod tests {
     }
 
     #[test]
+    fn xh2s_shutter_drives_half_and_full_as_two_contacts() {
+        let panel = xh2s(3774);
+        let released = SwitchPanel::new(panel.wiring).unwrap();
+        let half = released.transition("shutter_button", "half").unwrap();
+        let full = half.transition("shutter_button", "full").unwrap();
+        let pad = |pin, high| Signal::Gpio {
+            node: "gpio".into(),
+            pin: Pin { port: 0, pin },
+            high,
+        };
+        for (pose, s1, s2) in [
+            (released, true, true),
+            (half, false, true),
+            (full, false, false),
+        ] {
+            let signals = pose.signals().unwrap();
+            assert!(signals.contains(&pad(0, s1)));
+            assert!(signals.contains(&pad(1, s2)));
+        }
+    }
+
+    #[test]
     fn x100vi_controls_compile_to_one_panel() {
         let resolved = ResolvedConfiguration::bundled("x100vi-131").unwrap();
         let options = crate::ladder_controls::ladders(&resolved).unwrap().unwrap();

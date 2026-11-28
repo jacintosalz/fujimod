@@ -806,7 +806,7 @@ pub fn panel_names(resolved: &ResolvedConfiguration) -> Result<crate::panel::Nam
         .map(|&(model, id)| Ok((model.to_owned(), (id.to_owned(), label(id)?))))
         .collect::<Result<_, String>>()?;
     let shutter = match controls.controls.get("shutter_button") {
-        Some(control) if matches!(body.as_str(), "xt5" | "x100vi" | "xh2") => Some((
+        Some(control) if matches!(body.as_str(), "xt5" | "x100vi" | "xh2" | "xh2s") => Some((
             ("shutter_button".to_owned(), control.name.clone()),
             // S1 (half press) on GPIO 0.0 and S2 on 0.1, both active low.
             [Pin { port: 0, pin: 0 }, Pin { port: 0, pin: 1 }],

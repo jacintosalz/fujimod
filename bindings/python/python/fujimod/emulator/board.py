@@ -987,6 +987,12 @@ class Session:
             raise TypeError("XP5 key must have a name")
         self._native_board().xp5_key(at_ns, key, pressed)
 
+    def xp5_hdmi_cable(self, connected: bool) -> None:
+        """Queue a plug or unplug event for the XP5 HDMI connector."""
+        if type(connected) is not bool:
+            raise TypeError("XP5 HDMI cable input needs a boolean connection state")
+        self._native_board().xp5_hdmi_cable(connected)
+
     def xp5_set_position(self, at_ns: int, dial: str, position: str) -> None:
         """Queue a latched dial or switch position at an absolute guest nanosecond."""
         if type(at_ns) is not int or not 0 <= at_ns < 1 << 64:

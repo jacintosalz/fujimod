@@ -1,4 +1,4 @@
-//! XP5 display DMA geometry. Emulator encoding is explicit and never inferred on hardware.
+//! XP5 display DMA geometry, including native format-0 and emulator converter output.
 pub mod emulator_codec;
 use fujimod_framebuffer::raster::{PixelOrder, Plane};
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +113,8 @@ pub struct Decoder<'a> {
     pub bank: usize,
     pub regs: &'a [u32],
     pub formats: [Encoding; 4],
+    /// Experimental separate 2x output stage for converted OSD bit 8.
+    pub osd_double_size: bool,
 }
 impl Decoder<'_> {
     fn r(&self, o: u64) -> u32 {
@@ -278,7 +280,7 @@ impl Decoder<'_> {
             let xy = |v: u32, mask: u32| (v & mask, (v >> 16) & mask);
             let (mut sx, mut sy) = xy(self.r(a + 0x18), 0x3fff);
             let (wx, wy) = xy(self.r(a + 0x1c), 0x1fff);
-            let (ww, wh) = xy(self.r(a + 0x20), 0x1fff);
+            let (mut ww, mut wh) = xy(self.r(a + 0x20), 0x1fff);
             let (mut sw, mut sh) = xy(self.r(a + 0x24), 0x7fff);
             if ww == 0 || wh == 0 {
                 continue;
@@ -303,33 +305,84 @@ impl Decoder<'_> {
                 if ctrl & 1 == 0 {
                     return Err("OSD private plane requires converter control bit0".into());
                 }
-                let publication = emulator_codec::decode(&header)?;
-                if publication.primary != address {
-                    // Register writes may select the new primary before its
-                    // secondary. A valid publication for the previous pair
-                    // does not publish pixels for this pair.
-                    messages.push(format!("display bank{} unpublished OSD pair primary={address:#x} secondary={secondary:#x} published_primary={:#x}",self.bank,publication.primary));
-                    continue;
-                }
-                let h = publication.geometry;
+                let (order, stride, backing_width, backing_height) = if format == 0
+                    && !emulator_codec::has_magic(&header)
+                {
+                    (
+                        PixelOrder::BgraRuns {
+                            lengths_address: secondary,
+                            width: sx,
+                        },
+                        self.r(a + 0x14) & 0xfffff,
+                        sx,
+                        sy,
+                    )
+                } else {
+                    let publication = emulator_codec::decode(&header)?;
+                    if publication.primary != address {
+                        // A register update can select a new primary before its secondary.
+                        messages.push(format!("display bank{} unpublished OSD pair primary={address:#x} secondary={secondary:#x} published_primary={:#x}",self.bank,publication.primary));
+                        continue;
+                    }
+                    let h = publication.geometry;
+                    (PixelOrder::Bgra, h.stride, h.width, h.height)
+                };
                 // A descriptor publishes its dimensions at+18,
                 // Q12 sampling ratios at+24. Work dimensions can
                 // crop the padded pixmap (LCD900 versus source912).
                 let (source_width, source_height) = (sx, sy);
                 let (qx, qy) = (sw, sh);
-                if qx == 0 || qy == 0 || source_width > h.width || source_height > h.height {
+                if qx == 0
+                    || qy == 0
+                    || source_width > backing_width
+                    || source_height > backing_height
+                {
                     return Err("OSD source dimensions/sampling ratios invalid".into());
                 }
-                sx = 0;
-                sy = 0;
+                // Match the picture-plane origin model: crop uses half-pixels,
+                // while phase is a Q12 start offset. These units are inferred;
+                // fractional phase needs a compositor that carries the fraction.
+                let (crop_x, crop_y) = xy(self.r(a + 0x28), 0x7fff);
+                let (phase_x, phase_y) = xy(self.r(a + 0x2c), 0x7fff);
+                if (self.r(a + 0x28) | self.r(a + 0x2c)) & 0x80008000 != 0
+                    || (crop_x | crop_y) & 1 != 0
+                {
+                    return Err("OSD crop/phase control bits or half-pixel crop unresolved".into());
+                }
+                sx = crop_x / 2 + phase_x / 4096;
+                sy = crop_y / 2 + phase_y / 4096;
+                if (phase_x | phase_y) & 0xfff != 0 {
+                    return Err("OSD fractional start phase is unresolved".into());
+                }
+                if sx >= source_width || sy >= source_height {
+                    return Err("OSD crop origin exceeds source dimensions".into());
+                }
+                // A mirrored plane may extend past the output and the end of
+                // its source. Clip its work rectangle to the backed pixmap.
+                if sx != 0 || sy != 0 {
+                    ww = ww.min(((source_width - sx) * 4096 - 1) / qx + 1);
+                    wh = wh.min(((source_height - sy) * 4096 - 1) / qy + 1);
+                }
                 sw = ((ww - 1) * qx / 4096) + 1;
                 sh = ((wh - 1) * qy / 4096) + 1;
                 sampling = Some([qx, qy]);
-                if sx + sw > h.width || sy + sh > h.height {
+                if sx + sw > backing_width || sy + sh > backing_height {
                     return Err("OSD source rectangle exceeds converted pixmap".into());
                 }
-                (PixelOrder::Bgra, h.stride)
+                (order, stride)
             };
+            let (mut wx, mut wy) = (wx, wy);
+            if ctrl & 0x100 != 0 && self.osd_double_size && raw_order.is_none() {
+                let [qx, qy] = sampling.ok_or("OSD double-size sampling missing")?;
+                if (qx | qy) & 1 != 0 {
+                    return Err("OSD double-size fractional Q12 ratio unresolved".into());
+                }
+                wx *= 2;
+                wy *= 2;
+                ww *= 2;
+                wh *= 2;
+                sampling = Some([qx / 2, qy / 2]);
+            }
             planes.push(Plane {
                 address,
                 stride,
@@ -352,6 +405,112 @@ impl Decoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experimental_bit8_doubles_work_and_preserves_sampling() {
+        let pixels = vec![255; 4 * 4 * 4];
+        let header = emulator_codec::encode(0x1000, 4, 4, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        regs[2] = 1 << 20;
+        let a = 0x50 / 4;
+        regs[a + 1] = 0x1000;
+        regs[a + 3] = 0x2000;
+        regs[a + 4] = 0x101;
+        regs[a + 6] = 4 | 4 << 16;
+        regs[a + 7] = 1 | 1 << 16;
+        regs[a + 8] = 4 | 4 << 16;
+        regs[a + 9] = 0x1000 | 0x1000 << 16;
+        let get = |regs: &[u32], enabled| {
+            Decoder {
+                bank: 0,
+                regs,
+                formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: enabled,
+            }
+            .planes(|_, _| Ok(header.to_vec()))
+            .unwrap()
+            .0[0]
+        };
+        let old = get(&regs, false);
+        let new = get(&regs, true);
+        assert_eq!(
+            (old.work_x, old.work_y, old.work_width, old.work_height),
+            (1, 1, 4, 4)
+        );
+        assert_eq!(
+            (new.work_x, new.work_y, new.work_width, new.work_height),
+            (2, 2, 8, 8)
+        );
+        assert_eq!(new.sampling, Some([2048, 2048]));
+        assert_eq!((new.source_width, new.source_height), (4, 4));
+        regs[a + 4] = 0x30101;
+        assert_eq!(get(&regs, true), new);
+    }
+
+    #[test]
+    fn converted_bgra_rows_follow_the_programmed_pitch() {
+        use fujimod_framebuffer::raster::composite;
+
+        const PRIMARY: usize = 0x1000;
+        const SECONDARY: usize = 0x9000;
+        let mut ram = vec![0; SECONDARY + 32];
+        let opaque_red = [0, 0, 255, 255, 7];
+        let half_green = [0, 255, 0, 128, 7];
+        let transparent_blue = [255, 0, 0, 0, 7];
+        ram[PRIMARY..PRIMARY + 5].copy_from_slice(&opaque_red);
+        ram[PRIMARY + 16..PRIMARY + 21].copy_from_slice(&half_green);
+        ram[PRIMARY + 32..PRIMARY + 37].copy_from_slice(&transparent_blue);
+        ram[SECONDARY..SECONDARY + 4].copy_from_slice(&[5, 0, 5, 0]);
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        regs[8 / 4] = 1 << 20;
+        let osd = 0x50 / 4;
+        regs[osd + 1] = PRIMARY as u32;
+        regs[osd + 3] = SECONDARY as u32;
+        regs[osd + 4] = 1;
+        regs[osd + 6] = 8 | 2 << 16;
+        regs[osd + 8] = 4 | 4 << 16;
+        regs[osd + 9] = 8192 | 2048 << 16;
+
+        for (pitch, expected) in [(16, [5, 133, 5, 255]), (32, [10, 10, 10, 255])] {
+            regs[osd + 5] = pitch;
+            let decoder = Decoder {
+                bank: 0,
+                regs: &regs,
+                formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: false,
+            };
+            let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
+            let (planes, messages) = decoder.planes(read).unwrap();
+            let mut image = [10; 4 * 4 * 4];
+            composite(read, planes[0], 4, 4, &mut image).unwrap();
+            assert!(messages.is_empty());
+            assert_eq!(&image[..32], &[255, 0, 0, 255].repeat(8));
+            assert_eq!(&image[32..], &expected.repeat(8));
+        }
+
+        for (length, count, error) in [
+            (35, 7, "invalid OSD run row length"),
+            (5, 6, "OSD run row does not fill source width"),
+            (5, 8, "OSD run row exceeds source width"),
+        ] {
+            ram[SECONDARY] = length;
+            ram[PRIMARY + 4] = count;
+            let decoder = Decoder {
+                bank: 0,
+                regs: &regs,
+                formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: false,
+            };
+            let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
+            let (planes, _) = decoder.planes(read).unwrap();
+            let mut image = [10; 64];
+            assert_eq!(
+                composite(read, planes[0], 4, 4, &mut image).unwrap_err(),
+                error
+            );
+            assert_eq!(image, [10; 64]);
+        }
+    }
     #[test]
     fn physical_decoder_never_accepts_the_emulator_header() {
         let mut regs = vec![0; REGISTER_BYTES / 4];
@@ -360,11 +519,118 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::Unresolved; 4],
+            osd_double_size: false,
         };
         let error = d
             .planes(|_, _| panic!("Unresolved encoding must fail before any memory read"))
             .unwrap_err();
         assert!(error.contains("native converted plane encoding is unresolved"));
+    }
+
+    #[test]
+    fn converted_osd_crop_and_phase_move_the_sampled_pixels() {
+        let pixels: Vec<u8> = (0..24).flat_map(|i| [i, 0, 0, 255]).collect();
+        let header = emulator_codec::encode(0x1000, 4, 6, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        let a = 0x50 / 4;
+        regs[2] = 1 << 20;
+        regs[a + 1] = 0x1000;
+        regs[a + 3] = 0x2000;
+        regs[a + 4] = 1;
+        regs[a + 6] = 6 << 16 | 4;
+        regs[a + 8] = 6 << 16 | 4;
+        regs[a + 9] = 0x10001000;
+        let render = |regs: &[u32]| {
+            let plane = Decoder {
+                bank: 0,
+                regs,
+                formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: false,
+            }
+            .planes(|address, _| {
+                assert_eq!(address, 0x2000);
+                Ok(header.to_vec())
+            })
+            .unwrap()
+            .0[0];
+            let mut out = vec![0; 4 * 6 * 4];
+            fujimod_framebuffer::raster::composite(
+                |address, len| {
+                    let start = (address - 0x1000) as usize;
+                    Ok(pixels[start..start + len].to_vec())
+                },
+                plane,
+                4,
+                6,
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+        let original = render(&regs);
+        assert_eq!(original[2], 0);
+        assert_eq!(original[4 * 4 * 5 + 2], 20);
+        // One row of crop plus one row of phase; the remaining work is clipped.
+        regs[a + 10] = 2 << 16;
+        regs[a + 11] = 0x1000 << 16;
+        let shifted = render(&regs);
+        assert_eq!(shifted[2], 8);
+        assert_eq!(shifted[4 * 4 * 3 + 2], 20);
+        assert_eq!(shifted[4 * 4 * 4 + 2], 0);
+        regs[a + 10] = 0;
+        regs[a + 11] = 0;
+        assert_eq!(render(&regs), original);
+        regs[a + 11] = 1;
+        let error = Decoder {
+            bank: 0,
+            regs: &regs,
+            formats: [Encoding::EmulatorConverted; 4],
+            osd_double_size: false,
+        }
+        .planes(|_, _| Ok(header.to_vec()))
+        .unwrap_err();
+        assert!(error.contains("fractional start phase"));
+    }
+
+    #[test]
+    fn mirror_crop_starts_at_row_47_and_reaches_row_552() {
+        let pixels: Vec<u8> = (0..600u32)
+            .flat_map(|y| [[y as u8, (y >> 8) as u8, 0, 255]; 4].concat())
+            .collect();
+        let header = emulator_codec::encode(0x1000, 4, 600, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        let a = 0x50 / 4;
+        regs[2] = 1 << 20;
+        regs[a + 1] = 0x1000;
+        regs[a + 3] = 0x2000;
+        regs[a + 4] = 1;
+        regs[a + 6] = 600 << 16 | 4;
+        regs[a + 8] = 1280 << 16 | 4;
+        regs[a + 9] = 0x077f1000;
+        regs[a + 10] = 94 << 16;
+        let plane = Decoder {
+            bank: 0,
+            regs: &regs,
+            formats: [Encoding::EmulatorConverted; 4],
+            osd_double_size: false,
+        }
+        .planes(|_, _| Ok(header.to_vec()))
+        .unwrap()
+        .0[0];
+        let mut out = vec![0; 4 * 1080 * 4];
+        fujimod_framebuffer::raster::composite(
+            |address, len| {
+                let start = (address - 0x1000) as usize;
+                Ok(pixels[start..start + len].to_vec())
+            },
+            plane,
+            4,
+            1080,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(&out[..4], &[0, 0, 47, 255]);
+        assert_eq!(&out[1079 * 16..1079 * 16 + 4], &[0, 2, 40, 255]);
     }
 
     /// Picture group words as the stock commit writes them for a packed
@@ -424,6 +690,7 @@ mod tests {
             bank,
             regs,
             formats: [Encoding::Unresolved; 4],
+            osd_double_size: false,
         }
         .planes(|_, _| panic!("picture groups need no header read"))
         .map(|(planes, _)| planes)
@@ -443,6 +710,7 @@ mod tests {
                 bank,
                 regs,
                 formats: [Encoding::Unresolved; 4],
+                osd_double_size: false,
             }
             .planes(|_, _| unreachable!())
             .map(|(planes, _)| planes[0])

@@ -10,6 +10,7 @@ pub(crate) fn configure(
     options: &toml::Table,
 ) -> Result<Config, String> {
     let valid = [
+        "osd_double_size",
         "frame_dir",
         "frame_period_ns",
         "raw_format0",
@@ -37,6 +38,11 @@ pub(crate) fn configure(
     };
     let mut config = Config {
         period_ns: number("frame_period_ns")?,
+        osd_double_size: options
+            .get("osd_double_size")
+            .map(|v| v.as_bool().ok_or("osd_double_size must be a boolean"))
+            .transpose()?
+            .unwrap_or(false),
         ..Default::default()
     };
     for (n, format) in config.raw_formats.iter_mut().enumerate() {

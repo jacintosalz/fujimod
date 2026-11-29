@@ -48,6 +48,8 @@ pub struct Config {
     pub period_ns: Option<u64>,
     /// Diagnostic transport overrides; converter transport is the default.
     pub raw_formats: [Option<PixelOrder>; 4],
+    /// Experimental bit-8 output doubling.
+    pub osd_double_size: bool,
 }
 struct DisplayFastView {
     regs: Vec<u32>,
@@ -60,6 +62,7 @@ pub struct Display {
     period_ns: Option<u64>,
     clocks: Clocks,
     formats: [Option<PixelOrder>; 4],
+    osd_double_size: bool,
     needs_publication: bool,
     blank: Option<(u32, u32)>,
     input: Option<ScanoutInput>,
@@ -96,6 +99,7 @@ impl Display {
             fast_view,
             period_ns: config.period_ns,
             formats: config.raw_formats,
+            osd_double_size: config.osd_double_size,
             clocks,
             needs_publication: true,
             blank: None,
@@ -184,6 +188,7 @@ impl Display {
     fn scanout(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
         let decoder = fujimod_framebuffer_xp5::Decoder {
             bank: self.bank,
+            osd_double_size: self.osd_double_size,
             regs: &self.state.regs,
             formats: self.formats.map(|p| {
                 p.map_or(
@@ -459,6 +464,9 @@ impl Device for Display {
         self.validate_checkpoint(saved)?;
         self.state = saved.decode(self.name())?;
         self.publish_fast_view();
+        self.needs_publication = true;
+        self.blank = None;
+        self.input = None;
         Ok(())
     }
     fn fingerprint(&self) -> Result<Value, String> {
@@ -675,6 +683,7 @@ mod tests {
             Config {
                 period_ns: Some(30_000_000),
                 raw_formats: [Some(PixelOrder::Bgra), None, None, None],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -696,6 +705,75 @@ mod tests {
         }
         (d, h)
     }
+
+    #[test]
+    fn hdmi_scans_the_same_encoded_pair_at_two_pitches_and_returns_to_clean() {
+        const WIDTH: usize = 1920;
+        const ROWS: usize = 5;
+        const TABLE: usize = 48 * 1024;
+        let clocks = Clocks::new();
+        clocks.0.lock().unwrap().plls[2].n = 1;
+        clocks.0.lock().unwrap().plls[3].n = 1;
+        let mut d = Display::new(
+            0xff990000,
+            clocks,
+            Config {
+                period_ns: Some(30_000_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut h = OutputHost {
+            ram: vec![0; TABLE + 4096],
+            ..Default::default()
+        };
+        let base = d.base();
+        for (offset, word) in [
+            (0x14, WIDTH * 2),
+            (0x20, ROWS * 2),
+            (0x50, 1),
+            (0x58, 1),
+            (0x5c, TABLE),
+            (0x60, 1),
+            (0x68, WIDTH | ROWS << 16),
+            (0x70, WIDTH * 2 | (ROWS * 2) << 16),
+            (0x74, 2048 | 2048 << 16),
+        ] {
+            write(&mut d, &mut h, base + offset, word as u64);
+        }
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        for (pitch, bgra) in [(7680, [200, 0, 200, 255]), (1024, [220, 30, 20, 255])] {
+            for y in 0..ROWS {
+                let pixel = if y == 0 { [220, 220, 220, 255] } else { bgra };
+                for (i, x) in (0..WIDTH).step_by(256).enumerate() {
+                    let index = y * pitch + i * 5;
+                    h.ram[index..index + 4].copy_from_slice(&pixel);
+                    h.ram[index + 4] = ((WIDTH - x).min(256) - 1) as u8;
+                }
+                h.ram[TABLE + y * 2] = (WIDTH.div_ceil(256) * 5) as u8;
+            }
+        }
+        let unchanged = h.ram.clone();
+        write(&mut d, &mut h, base + 8, 1 << 20);
+        for (pitch, expected) in [(7680, [200, 0, 200, 255]), (1024, [20, 30, 220, 255])] {
+            write(&mut d, &mut h, base + 0x64, pitch);
+            d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+            let frame = h.frames.last().unwrap();
+            assert_eq!((frame.output, frame.width, frame.height), (0, 3840, 10));
+            let split = WIDTH * 2 * 4 * 2;
+            assert_eq!(frame.rgba[..split], [220, 220, 220, 255].repeat(split / 4));
+            assert_eq!(
+                frame.rgba[split..],
+                expected.repeat((frame.rgba.len() - split) / 4)
+            );
+        }
+        write(&mut d, &mut h, base + 8, 0);
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        assert_eq!(h.frames.len(), 4);
+        assert_eq!(h.frames[0].rgba, h.frames[3].rgba);
+        assert_eq!(h.ram, unchanged);
+    }
+
     #[test]
     fn programmed_panel_timings_and_pll_cadence() {
         let clocks = Clocks::new();
@@ -1002,6 +1080,56 @@ mod tests {
         h.ram[108] = 1;
         assert!(d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).is_err());
         assert_eq!(h.frames.len(), 2);
+    }
+    #[test]
+    fn converted_osd_crop_survives_checkpoint_restore() {
+        let mut d = Display::new(
+            0xff9a0000,
+            Clocks::new(),
+            Config {
+                period_ns: Some(30_000_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut h = OutputHost {
+            ram: vec![0; 256],
+            ..Default::default()
+        };
+        let base = d.base();
+        let a = 0x58;
+        h.ram[128..144].copy_from_slice(&[0, 0, 255, 255, 0, 255, 0, 255].repeat(2));
+        let header = fujimod_framebuffer_xp5::emulator_codec::encode(
+            (1 << 32) + 128,
+            2,
+            2,
+            &h.ram[128..144],
+        )
+        .unwrap();
+        h.ram[80..112].copy_from_slice(&header);
+        for (o, v) in [
+            (8, 1 << 20),
+            (a, 1),
+            (a + 4, 128),
+            (a + 8, 1),
+            (a + 12, 80),
+            (a + 0x10, 1),
+            (a + 0x18, 0x20002),
+            (a + 0x20, 0x20002),
+            (a + 0x24, 0x10001000),
+            (a + 0x28, 2),
+        ] {
+            write(&mut d, &mut h, base + o, v);
+        }
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        let expected = h.frames.last().unwrap().rgba.clone();
+        assert_eq!(&expected[..4], &[0, 255, 0, 255]);
+        let saved = d.checkpoint().unwrap();
+        write(&mut d, &mut h, base + a + 0x28, 0);
+        d.restore_checkpoint(&saved).unwrap();
+        h.frames.clear();
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        assert_eq!(h.frames.last().unwrap().rgba, expected);
     }
     #[test]
     fn late_service_preserves_phase_deadlines_and_image_sequence() {

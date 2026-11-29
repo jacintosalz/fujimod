@@ -1,4 +1,4 @@
-//! Linear DMA planes, Q12 sampling and straight-alpha pixel composition.
+//! DMA planes, Q12 sampling and straight-alpha pixel composition.
 //! A register model must explicitly select a transport and its geometry.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,6 +12,11 @@ pub enum PixelOrder {
     /// 8-bit 4:2:0 luma with an interleaved Cb/Cr plane of the same byte stride.
     Nv12 {
         chroma_address: u64,
+    },
+    /// BGRA runs stored by row, with little-endian u16 byte counts in a second plane.
+    BgraRuns {
+        lengths_address: u64,
+        width: u32,
     },
 }
 impl PixelOrder {
@@ -27,7 +32,7 @@ impl PixelOrder {
     fn rgba(self, b: &[u8]) -> [u8; 4] {
         match self {
             Self::Rgba => [b[0], b[1], b[2], b[3]],
-            Self::Bgra => [b[2], b[1], b[0], b[3]],
+            Self::Bgra | Self::BgraRuns { .. } => [b[2], b[1], b[0], b[3]],
             Self::Argb => [b[1], b[2], b[3], b[0]],
             Self::Abgr => [b[3], b[2], b[1], b[0]],
             Self::YyCbCr | Self::Nv12 { .. } => {
@@ -67,6 +72,44 @@ pub struct Snapshot {
     plane: Plane,
     rows: Vec<Vec<u8>>,
 }
+
+fn capture_bgra_runs(
+    mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, String>,
+    primary: u64,
+    lengths: u64,
+    stride: u32,
+    width: u32,
+    columns: std::ops::Range<u32>,
+) -> Result<Vec<u8>, String> {
+    let length = read(lengths, 2)?;
+    let length = u16::from_le_bytes(length.try_into().map_err(|_| "short OSD line table read")?);
+    let length = u32::from(length);
+    if length == 0 || length > stride || length > width * 5 || !length.is_multiple_of(5) {
+        return Err("invalid OSD run row length".into());
+    }
+    let encoded = read(primary, length as usize)?;
+    if encoded.len() != length as usize {
+        return Err("short OSD run row read".into());
+    }
+    let mut row = Vec::with_capacity((columns.end - columns.start) as usize * 4);
+    let mut start = 0;
+    for &[b, g, r, a, count_minus_one] in encoded.as_chunks::<5>().0 {
+        let end = start + u32::from(count_minus_one) + 1;
+        if end > width {
+            return Err("OSD run row exceeds source width".into());
+        }
+        let visible = end
+            .min(columns.end)
+            .saturating_sub(start.max(columns.start));
+        row.extend(std::iter::repeat_n([b, g, r, a], visible as usize).flatten());
+        start = end;
+    }
+    if start != width {
+        return Err("OSD run row does not fill source width".into());
+    }
+    Ok(row)
+}
+
 pub fn capture(
     mut read: impl FnMut(u64, usize) -> Result<Vec<u8>, String>,
     p: Plane,
@@ -98,7 +141,11 @@ pub fn capture(
         PixelOrder::YyCbCr => 2,
         _ => 4,
     };
-    if row_end as usize * bpp > p.stride as usize {
+    if let PixelOrder::BgraRuns { width, .. } = p.order {
+        if row_end > width || width > 8192 {
+            return Err("OSD run row exceeds source width".into());
+        }
+    } else if row_end as usize * bpp > p.stride as usize {
         return Err("OSD row exceeds programmed stride".into());
     }
     let mut rows = Vec::new();
@@ -117,7 +164,27 @@ pub fn capture(
             let address = p
                 .address
                 .checked_add(sy as u64 * p.stride as u64)
-                .and_then(|a| a.checked_add(row_start as u64 * bpp as u64))
+                .ok_or("OSD DMA overflow")?;
+            if let PixelOrder::BgraRuns {
+                lengths_address,
+                width,
+            } = p.order
+            {
+                let lengths = lengths_address
+                    .checked_add(u64::from(sy) * 2)
+                    .ok_or("OSD line table DMA overflow")?;
+                rows.push(capture_bgra_runs(
+                    &mut read,
+                    address,
+                    lengths,
+                    p.stride,
+                    width,
+                    row_start..row_end,
+                )?);
+                continue;
+            }
+            let address = address
+                .checked_add(row_start as u64 * bpp as u64)
                 .ok_or("OSD DMA overflow")?;
             let columns = (row_end - row_start) as usize;
             let row = read(address, columns * bpp)?;

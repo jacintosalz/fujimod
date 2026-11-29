@@ -952,14 +952,18 @@ class BlockDeviceVariant79(TypedDict, total=False):
 class BlockDeviceVariant8(TypedDict, total=False):
     basis: Required[str]
     command_ticks: Required[int]
+    frame_counter_clock_hz: NotRequired[int | None]
     model: Required[Literal["sensor_command"]]
     reset_ticks: NotRequired[int | None]
 
 
 class BlockDeviceVariant80(TypedDict, total=False):
     basis: Required[str]
+    focus_output_enable_bits: NotRequired[FocusOutputEnableBits | None]
     focus_statistics: NotRequired[bool]
+    focus_window_coordinates: NotRequired[FocusWindowCoordinates | None]
     model: Required[Literal["imaging_preview"]]
+    receiver_frames: NotRequired[bool]
 
 
 class BlockDeviceVariant81(TypedDict, total=False):
@@ -3658,6 +3662,23 @@ class FocusAxis(TypedDict, total=False):
     steps_per_mm: Required[int]
 
 
+class FocusOutputEnableBits(TypedDict, total=False):
+    auxiliary: Required[int]
+    cells: Required[int]
+    filters: Required[int]
+
+
+class FocusWindowCoordinates(TypedDict, total=False):
+    extent: Required[list[int]]
+    origin: Required[list[int]]
+    when_register_word: NotRequired[FocusWindowRegisterWord | None]
+
+
+class FocusWindowRegisterWord(TypedDict, total=False):
+    offset: Required[int]
+    value: Required[int]
+
+
 class GeneratedSceneAsset(TypedDict, total=False):
     id: Required[str]
     pattern: Required[list[int]]
@@ -4068,6 +4089,7 @@ class HardwareReset(TypedDict, total=False):
     temperature_input: NotRequired[ResetTemperatureInput | None]
     usb_cable: NotRequired[ResetUsbCable | None]
     usb_phy_input: NotRequired[ResetUsbPhy | None]
+    xp4_storage_dma_linked: NotRequired[ResetXp4StorageDmaLinked | None]
     zone_statistics: NotRequired[ResetZoneStatistics | None]
 
 
@@ -6143,6 +6165,11 @@ class ResetWords(TypedDict, total=False):
     name: Required[str]
     offset: Required[int]
     value: Required[int]
+
+
+class ResetXp4StorageDmaLinked(TypedDict, total=False):
+    basis: Required[str]
+    channels: Required[list[int]]
 
 
 class ResetZoneStatistics(TypedDict, total=False):

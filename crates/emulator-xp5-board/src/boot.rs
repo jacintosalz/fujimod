@@ -629,9 +629,34 @@ pub fn windows_from_blocks(
             return Err(format!("XP5 processor emulation names unknown block {id}"));
         }
     }
+    // Match the catalog's other board builders: body facts override the shared SoC
+    // device, and the last override for a block wins.
+    let overrides = resolved
+        .board()
+        .map(|board| board.block_overrides.as_slice())
+        .unwrap_or_default();
+    for item in overrides {
+        if !selection
+            .soc
+            .blocks
+            .iter()
+            .any(|block| block.id == item.block_id)
+        {
+            return Err(format!(
+                "body override names absent SoC {} block {}",
+                selection.soc.id, item.block_id
+            ));
+        }
+    }
     let mut devices = Vec::new();
     for block in &selection.soc.blocks {
-        let Some(device) = &block.device else {
+        let Some(device) = overrides
+            .iter()
+            .rev()
+            .find(|item| item.block_id == block.id)
+            .map(|item| &item.device)
+            .or(block.device.as_ref())
+        else {
             continue;
         };
         if let Some((kind, options)) = block_window(
@@ -1882,8 +1907,60 @@ fn block_window(
         }
         BlockDevice::ImagingPaf { .. } => "imaging-paf",
         BlockDevice::ImagingPreview {
-            focus_statistics, ..
+            receiver_frames,
+            focus_statistics,
+            focus_output_enable_bits,
+            focus_window_coordinates,
+            ..
         } => {
+            if *receiver_frames {
+                options.insert("receiver_frames".into(), toml::Value::Boolean(true));
+            }
+            if let Some(bits) = focus_output_enable_bits {
+                options.insert(
+                    "focus_filter_enable_bit".into(),
+                    integer(u64::from(bits.filters)),
+                );
+                options.insert(
+                    "focus_cells_enable_bit".into(),
+                    integer(u64::from(bits.cells)),
+                );
+                options.insert(
+                    "focus_auxiliary_enable_bit".into(),
+                    integer(u64::from(bits.auxiliary)),
+                );
+            }
+            if let Some(rectangle) = focus_window_coordinates {
+                if let Some(selector) = &rectangle.when_register_word {
+                    options.insert(
+                        "focus_window_register_match".into(),
+                        toml::Value::Array(vec![
+                            integer(u64::from(selector.offset)),
+                            integer(u64::from(selector.value)),
+                        ]),
+                    );
+                }
+                options.insert(
+                    "focus_window_origin".into(),
+                    toml::Value::Array(
+                        rectangle
+                            .origin
+                            .iter()
+                            .map(|v| integer(u64::from(*v)))
+                            .collect(),
+                    ),
+                );
+                options.insert(
+                    "focus_window_extent".into(),
+                    toml::Value::Array(
+                        rectangle
+                            .extent
+                            .iter()
+                            .map(|v| integer(u64::from(*v)))
+                            .collect(),
+                    ),
+                );
+            }
             if *focus_statistics {
                 options.insert("focus_filters".into(), toml::Value::Boolean(true));
                 options.insert("focus_window".into(), toml::Value::Boolean(true));
@@ -2273,8 +2350,19 @@ fn block_window(
         }
         BlockDevice::Decompressor { .. } => "lz",
         BlockDevice::Movdc { .. } => "movdc",
-        BlockDevice::SensorCommand { .. } => {
+        BlockDevice::SensorCommand {
+            frame_counter_clock_hz,
+            ..
+        } => {
             options.insert("command_latency_us".into(), integer(1));
+            if let Some(hz) = frame_counter_clock_hz {
+                if !(1..=1_000_000_000).contains(hz) {
+                    return Err(
+                        "sensor frame counter clock must be a positive bounded frequency".into(),
+                    );
+                }
+                options.insert("frame_counter_clock_hz".into(), integer(*hz));
+            }
             // The sensor chip's facts are the body's one image-sensor part.
             let sensors: Vec<_> = selection
                 .parts
@@ -3012,6 +3100,7 @@ mod image_sensor_tests {
     fn the_sensor_window_carries_the_body_sensor_part() {
         for firmware in ["xt5-431", "xh2-530", "xe5-112", "x100vi-131"] {
             let options = sensor(&ResolvedConfiguration::bundled(firmware).unwrap()).unwrap();
+            assert!(!options.contains_key("frame_counter_clock_hz"));
             assert_eq!(options.get("read_gate"), Some(&gate(0x59, 4)), "{firmware}");
             assert_eq!(options.get("standby_gate"), Some(&gate(0, 1)), "{firmware}");
             assert_eq!(
@@ -3025,6 +3114,23 @@ mod image_sensor_tests {
         }
         // The X-H2S sensor has neither gate and no decoded readout.
         let options = sensor(&ResolvedConfiguration::bundled("xh2s-730").unwrap()).unwrap();
+        assert_eq!(
+            options["frame_counter_clock_hz"].as_integer(),
+            Some(72_000_000)
+        );
+        let resolved = ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let windows = device_windows(&resolved, &super::catalog_dram(&resolved)).unwrap();
+        let preview = &windows
+            .iter()
+            .find(|w| w.kind == "imaging-preview")
+            .unwrap()
+            .options;
+        assert_eq!(preview["receiver_frames"].as_bool(), Some(true));
+        assert_eq!(preview["focus_filter_enable_bit"].as_integer(), Some(4));
+        assert_eq!(
+            preview["focus_window_origin"].as_array().unwrap()[1].as_integer(),
+            Some(34)
+        );
         for key in [
             "read_gate",
             "standby_gate",
@@ -3041,6 +3147,64 @@ mod image_sensor_tests {
         assert!(!options.contains_key("frame_timing_readout"));
     }
 
+    #[test]
+    fn body_device_overrides_reach_the_factory_and_last_entry_wins() {
+        use fujimod_catalog::{profiles::BlockOverride, soc::BlockDevice};
+        let mut resolved = ResolvedConfiguration::bundled("xt5-431").unwrap();
+        let baseline = super::device_windows(&resolved, &super::catalog_dram(&resolved)).unwrap();
+        let make = |id: &str, hz| BlockOverride {
+            block_id: id.into(),
+            device: BlockDevice::SensorCommand {
+                command_ticks: 1000,
+                reset_ticks: None,
+                frame_counter_clock_hz: Some(hz),
+                basis: "test controller clock".into(),
+            },
+        };
+        resolved
+            .reference
+            .body
+            .hardware
+            .as_mut()
+            .unwrap()
+            .board
+            .as_mut()
+            .unwrap()
+            .block_overrides
+            .extend([make("sensor", 72_000_000), make("sensor", 24_000_000)]);
+        assert_eq!(
+            sensor(&resolved).unwrap()["frame_counter_clock_hz"].as_integer(),
+            Some(24_000_000)
+        );
+        resolved
+            .reference
+            .body
+            .hardware
+            .as_mut()
+            .unwrap()
+            .board
+            .as_mut()
+            .unwrap()
+            .block_overrides
+            .clear();
+        let unchanged = super::device_windows(&resolved, &super::catalog_dram(&resolved)).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&baseline).unwrap(),
+            serde_json::to_vec(&unchanged).unwrap()
+        );
+        resolved
+            .reference
+            .body
+            .hardware
+            .as_mut()
+            .unwrap()
+            .board
+            .as_mut()
+            .unwrap()
+            .block_overrides
+            .push(make("absent-controller", 72_000_000));
+        assert!(sensor(&resolved).unwrap_err().contains("absent SoC"));
+    }
     #[test]
     fn a_body_without_exactly_one_sensor_part_refuses_the_sensor_command_block() {
         let mut none = ResolvedConfiguration::bundled("xt5-431").unwrap();

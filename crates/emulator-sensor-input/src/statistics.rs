@@ -74,6 +74,27 @@ impl FocusWindow {
     const X: (f64, f64) = (47., 3777.);
     const Y: (f64, f64) = (20.5, 304.);
 
+    /// Decode the declared active input. The CSR cell-size fields encode size minus one.
+    /// This explicit path leaves the historical fitted calibration unchanged.
+    pub fn from_words_in_rectangle(
+        x: u32,
+        y: u32,
+        origin: [u32; 2],
+        extent: [u32; 2],
+    ) -> Option<Self> {
+        if x == 0 || y == 0 || extent.contains(&0) {
+            return None;
+        }
+        Some(Self {
+            columns: ((x >> 12) & 0xf) as usize + 1,
+            rows: ((y >> 12) & 0xf) as usize + 1,
+            x: (f64::from((x >> 16) & 0xfff) - f64::from(origin[0])) / f64::from(extent[0]),
+            y: (f64::from((y >> 16) & 0xfff) - f64::from(origin[1])) / f64::from(extent[1]),
+            width: f64::from((x & 0x1ff) + 1) / f64::from(extent[0]),
+            height: f64::from((y & 0x1ff) + 1) / f64::from(extent[1]),
+        })
+    }
+
     /// The window of the input buffer's x and y words; `None` for an unprogrammed (zero) word.
     pub fn from_words(x: u32, y: u32) -> Option<Self> {
         let field = |word: u32| {
@@ -774,6 +795,23 @@ impl Device for Statistics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn declared_focus_rectangle_decodes_origin_count_and_size_minus_one() {
+        let window =
+            FocusWindow::from_words_in_rectangle(0x08cb205c, 0x0300202b, [6, 34], [3120, 1040])
+                .unwrap();
+        assert_eq!((window.columns, window.rows), (3, 3));
+        assert_eq!(window.x, 2245. / 3120.);
+        assert_eq!(window.y, 734. / 1040.);
+        assert_eq!(window.width, 93. / 3120.);
+        assert_eq!(window.height, 44. / 1040.);
+        assert!(FocusWindow::from_words(0x08cb205c, 0x0300202b).unwrap().y > 1.);
+        assert!(
+            FocusWindow::from_words_in_rectangle(0x08cb205c, 0x0300202b, [6, 34], [0, 1040])
+                .is_none()
+        );
+    }
+
     fn word(bytes: &[u8], plane: usize, x: usize, y: usize) -> u32 {
         let at = plane * 0x400 + y * 64 + x * 4;
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())

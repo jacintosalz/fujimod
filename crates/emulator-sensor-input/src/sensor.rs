@@ -232,6 +232,13 @@ pub struct Gates {
     /// programmed and they are clear. Absent, it streams once programmed.
     pub standby: Option<(u16, u8)>,
 }
+/// A derived clock from this controller's programmed two-segment timing counters.
+/// Kept outside checkpoint payloads: the controller words are the canonical state.
+#[derive(Clone)]
+struct CounterClock {
+    source_hz: u64,
+    period: Arc<Mutex<Option<u64>>>,
+}
 #[derive(Clone)]
 pub struct Sensor(
     pub Arc<Mutex<SensorState>>,
@@ -241,6 +248,7 @@ pub struct Sensor(
     ExposureHandle,
     Option<FrameTiming>,
     Option<fn() -> &'static Scene>,
+    Option<CounterClock>,
 );
 impl Sensor {
     pub fn new(routes: Option<ImageRoutes>, gates: Gates) -> Self {
@@ -256,7 +264,44 @@ impl Sensor {
             ExposureHandle::default(),
             None,
             None,
+            None,
         )
+    }
+    /// Opt into the controller's own programmed two-segment frame counter.
+    pub fn with_counter_clock(mut self, source_hz: u64) -> Result<Self, String> {
+        if !(1..=1_000_000_000).contains(&source_hz) {
+            return Err("counter timing source must be a positive bounded frequency".into());
+        }
+        self.7 = Some(CounterClock {
+            source_hz,
+            period: Arc::new(Mutex::new(None)),
+        });
+        Ok(self)
+    }
+    fn update_counter_clock(&self, register: impl Fn(u64) -> u32) {
+        let Some(clock) = &self.7 else {
+            return;
+        };
+        let first = u64::from(register(0x190) & 0xffff);
+        let total = u64::from(register(0x194) & 0xffff);
+        let first_period = u64::from(register(0x198) & 0x3fff);
+        let second_period = u64::from(register(0x19c) & 0x3fff);
+        let period = if register(0x190) & 0x10000 != 0
+            && total != 0
+            && first != 0
+            && first <= total
+            && first_period != 0
+            && second_period != 0
+        {
+            let cycles = first * first_period + (total - first) * second_period;
+            cycles
+                .checked_mul(1_000_000_000)
+                .map(|ticks| ticks / clock.source_hz)
+                .filter(|ticks| *ticks >= 2)
+        } else {
+            None
+        };
+        *clock.period.lock().unwrap() = period;
     }
     /// Let the frame length follow the sensor's registers in one decoded readout (see
     /// [`FrameTiming`]). Set it before the sensor is cloned into its devices.
@@ -267,6 +312,11 @@ impl Sensor {
     /// The length of the current frame in ticks: in the decoded readout ([`FrameTiming`]) the
     /// programmed frame length, otherwise `stand_in` (the device's configured period).
     pub fn frame_ticks(&self, stand_in: u64) -> u64 {
+        if let Some(clock) = &self.7 {
+            if let Some(period) = *clock.period.lock().unwrap() {
+                return period;
+            }
+        }
         let Some(timing) = self.5 else {
             return stand_in;
         };
@@ -1048,10 +1098,11 @@ impl Device for Command {
                 }
                 self.sensor.image_write(cx, o, value)
             }
-            // The words at 0x180..0x1b0 are stored but never read by a submit,
-            // so a write while a command is pending cannot change it.
+            // Timing words do not alter the command currently in flight. When opted in,
+            // the frame clock derives its next period from these controller words.
             0x180..=0x1b0 => {
                 self.state.registers.insert(o, value);
+                self.sensor.update_counter_clock(|offset| self.reg(offset));
             }
             0x208 | 0x20c | 0x210 | 0x214 | 0x218 | 0x21c => {
                 if self.state.pending.is_some() {
@@ -1171,6 +1222,7 @@ impl Device for Command {
         self.validate_checkpoint(saved)?;
         let (command, sensor): (State, SensorState) = saved.decode(self.name())?;
         self.state = command;
+        self.sensor.update_counter_clock(|offset| self.reg(offset));
         *self.sensor.4.lock().unwrap() = exposure_of(&sensor.registers);
         *self.sensor.0.lock().unwrap() = sensor;
         Ok(())
@@ -1191,6 +1243,7 @@ impl Device for Command {
             return Err("sensor pending/deadline disagree".into());
         }
         self.state = state;
+        self.sensor.update_counter_clock(|offset| self.reg(offset));
         let sensor: SensorState = sensor;
         *self.sensor.4.lock().unwrap() = exposure_of(&sensor.registers);
         *self.sensor.0.lock().unwrap() = sensor;
@@ -2134,5 +2187,82 @@ mod tests {
             command.write(&mut cx, 0xff948000 + o, 4, 1);
             assert!(cx.is_unmodeled(), "{o:#x} write");
         }
+    }
+}
+
+#[cfg(test)]
+mod counter_clock_tests {
+    use super::*;
+    #[test]
+    fn counter_clock_tracks_mmio_and_checkpoint_without_changing_default_state() {
+        use fujimod_emulator_devices::test_host::recording::RecordingHost;
+        assert!(
+            Sensor::new(None, Gates::default())
+                .with_counter_clock(0)
+                .is_err()
+        );
+        let sensor = Sensor::new(None, Gates::default())
+            .with_counter_clock(72_000_000)
+            .unwrap();
+        let mut command = Command::new(0x100000, sensor.clone(), 1).unwrap();
+        let legacy = Sensor::new(None, Gates::default());
+        let mut old = Command::new(0x100000, legacy.clone(), 1).unwrap();
+        let mut host = RecordingHost::default();
+        assert_eq!(sensor.frame_ticks(33_333_000), 33_333_000);
+        let words = [
+            (0x190, 0x10000 | 576),
+            (0x194, 0x10000 | 576),
+            (0x198, 0x60000 | 1250),
+            (0x19c, 0x60000 | 1254),
+        ];
+        for (i, (offset, value)) in words.into_iter().enumerate() {
+            command.write(
+                &mut Cx::new(&mut host, 0, 0, 0),
+                0x100000 + offset,
+                4,
+                value,
+            );
+            old.write(
+                &mut Cx::new(&mut host, 0, 0, 0),
+                0x100000 + offset,
+                4,
+                value,
+            );
+            if i < 3 {
+                assert_eq!(sensor.frame_ticks(33_333_000), 33_333_000);
+            }
+        }
+        assert_eq!(
+            serde_json::to_vec(&command.save()).unwrap(),
+            serde_json::to_vec(&old.save()).unwrap()
+        );
+        assert_eq!(legacy.frame_ticks(33_333_000), 33_333_000);
+        assert_eq!(sensor.frame_ticks(33_333_000), 10_000_000);
+        sensor
+            .0
+            .lock()
+            .unwrap()
+            .registers
+            .extend([(5, 24), (10, 1), (11, 0)]);
+        assert_eq!(sensor.frame_ticks(33_333_000), 10_000_000);
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0x100194, 4, 0x10000 | 600);
+        assert_eq!(sensor.frame_ticks(33_333_000), 10_418_000);
+        let saved = command.checkpoint().unwrap();
+        let state = command.save();
+        for _ in 0..3 {
+            assert_eq!(sensor.frame_ticks(33_333_000), 10_418_000);
+        }
+        assert_eq!(command.save(), state);
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0x100198, 4, 0x60000 | 900);
+        assert_eq!(sensor.frame_ticks(33_333_000), 7_618_000);
+        command.restore_checkpoint(&saved).unwrap();
+        assert_eq!(sensor.frame_ticks(33_333_000), 10_418_000);
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0x100190, 4, 0x10000);
+        assert_eq!(sensor.frame_ticks(33_333_000), 33_333_000);
+        command.write(&mut Cx::new(&mut host, 0, 0, 0), 0x100190, 4, 0x10000 | 601);
+        assert_eq!(sensor.frame_ticks(33_333_000), 33_333_000);
+        command.restore(&state).unwrap();
+        assert_eq!(sensor.frame_ticks(33_333_000), 10_418_000);
+        assert_eq!(command.save(), state);
     }
 }

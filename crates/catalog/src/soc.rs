@@ -18,6 +18,60 @@ pub struct SocHardware {
     pub cache_basis: Option<String>,
 }
 
+/// Bit positions in the preview input buffer's first output-enable word.
+/// The AE output is independent and continues to use bit 9.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(target_os = "emscripten")),
+    derive(tsify::Tsify),
+    tsify(hashmap_as_object, missing_as_null)
+)]
+pub struct FocusOutputEnableBits {
+    /// Four filter planes at output +0x400.
+    pub filters: u8,
+    /// Eight words per cell at output +0x410.
+    pub cells: u8,
+    /// Level and clipping-count planes at outputs +0x418 and +0x420.
+    pub auxiliary: u8,
+}
+
+/// A preview CSR word selecting a qualified input geometry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(target_os = "emscripten")),
+    derive(tsify::Tsify),
+    tsify(hashmap_as_object, missing_as_null)
+)]
+pub struct FocusWindowRegisterWord {
+    /// Offset in the preview controller's register window.
+    pub offset: u16,
+    /// Programmed word selecting this geometry.
+    pub value: u32,
+}
+
+/// Active preview input rectangle in the units used by the focus-window registers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(target_os = "emscripten")),
+    derive(tsify::Tsify),
+    tsify(hashmap_as_object, missing_as_null)
+)]
+pub struct FocusWindowCoordinates {
+    /// Apply this rectangle only while the preview CSR has this programmed word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_register_word: Option<FocusWindowRegisterWord>,
+    /// Origin, x then y.
+    pub origin: [u32; 2],
+    /// Extent, width then height.
+    pub extent: [u32; 2],
+}
+
 /// Hardware parameters for a SoC block, selected by its model tag.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -152,6 +206,10 @@ pub enum BlockDevice {
     SensorCommand {
         /// Ticks from command to completion.
         command_ticks: u64,
+        /// Processor-side clock for the programmed two-segment frame counter, in Hz.
+        /// Omitted retains the receiver's configured stand-in period.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_counter_clock_hz: Option<u64>,
         /// Ticks for the sensor command window reset.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset_ticks: Option<u64>,
@@ -702,10 +760,20 @@ pub enum BlockDevice {
     },
     /// Preview channel.
     ImagingPreview {
+        /// Complete preview statistics from the primary receiver's frame end.
+        /// Omitted retains the independent preview clock.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        receiver_frames: bool,
         /// Whether the +0x400 output fills statistics planes 0..3 with the four contrast filters
         /// over the window of words +0x7c and +0x80, rather than full-frame colour sums.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         focus_statistics: bool,
+        /// Body-declared output enables; omitted preserves the existing XP5 mapping.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus_output_enable_bits: Option<FocusOutputEnableBits>,
+        /// Active input coordinates; omitted preserves the existing window calibration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus_window_coordinates: Option<FocusWindowCoordinates>,
         /// Declared basis.
         basis: String,
     },

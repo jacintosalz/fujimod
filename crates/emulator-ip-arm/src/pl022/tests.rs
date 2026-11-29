@@ -119,7 +119,7 @@ fn interrupt_masks_timeout_clear_and_host_inspection_are_distinct() {
     assert_eq!(c.next_deadline(9000), None);
 }
 #[test]
-fn rewriting_cr0_does_not_change_unread_receive_data() {
+fn rewriting_configuration_does_not_change_unread_receive_data() {
     let mut h = RecordingHost::default();
     let mut c = controller();
     configure(&mut c, &mut h, true);
@@ -132,6 +132,13 @@ fn rewriting_cr0_does_not_change_unread_receive_data() {
     assert_eq!(c.save(), before);
     let mut cx = Cx::new(&mut h, 0, 0x1234, 0);
     c.write(&mut cx, BASE, 2, 0x0f);
+    assert!(cx.is_unmodeled());
+    assert_eq!(c.save(), before);
+
+    write(&mut c, &mut h, 0x10, 6);
+    assert_eq!(c.save(), before);
+    let mut cx = Cx::new(&mut h, 0, 0x1234, 0);
+    c.write(&mut cx, BASE + 0x10, 2, 4);
     assert!(cx.is_unmodeled());
     assert_eq!(c.save(), before);
     assert_eq!(read(&mut c, &mut h, 8), 0x34);

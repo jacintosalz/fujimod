@@ -269,13 +269,17 @@ impl Engine {
             }
             8 => self.transmit(now, value as u16)?,
             0x10 if value <= 255 => {
+                let divider = value as u8 & !1;
+                if divider == self.state.divider {
+                    return Ok(());
+                }
                 if self.state.enable & 2 != 0
                     || !self.state.rx.is_empty()
                     || !self.state.tx.is_empty()
                 {
                     return Err("PL022 divider change requires disabled SSP and empty FIFOs".into());
                 }
-                self.state.divider = value as u8 & !1;
+                self.state.divider = divider;
             }
             0x14 => self.state.mask = (value & 15) as u8,
             0x20 if value & !3 == 0 => {

@@ -268,6 +268,7 @@ impl Engine {
                 }
             }
             8 => self.transmit(now, value as u16)?,
+            0x10 if value <= 255 && (value as u8 & !1) == self.state.divider => return Ok(()),
             0x10 if value <= 255 => {
                 if self.state.enable & 2 != 0
                     || !self.state.rx.is_empty()

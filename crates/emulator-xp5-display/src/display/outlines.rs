@@ -101,7 +101,7 @@ mod tests {
         let outlines = decode(1, &regs);
         assert_eq!(outlines.len(), 1);
         outlines[0].composite(8, 8, &mut rgba);
-        let pixel = |x, y| &rgba[(y * 8 + x) * 4..][..4];
+        let pixel = |x: usize, y: usize| &rgba[(y * 8 + x) * 4..][..4];
         assert_eq!(pixel(1, 1), [138, 138, 138, 255]);
         assert_eq!(pixel(2, 2), [138, 138, 138, 255]);
         assert_eq!(pixel(7, 6), [138, 138, 138, 255]);

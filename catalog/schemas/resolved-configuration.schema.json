@@ -23746,6 +23746,11 @@
           "const": "hdmi-sink",
           "description": "First connection of the HDMI sink, through the transmitter input.",
           "type": "string"
+        },
+        {
+          "const": "lz-clock",
+          "description": "The XP5 LZ/OSD engine's clock-controller latch.",
+          "type": "string"
         }
       ]
     },

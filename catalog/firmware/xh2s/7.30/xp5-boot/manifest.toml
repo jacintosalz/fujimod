@@ -22,12 +22,12 @@ dram = true
 # remapped by 0x16cd050 from the base and size at 0x1c11b90). Movie recording keeps its buffers
 # there: the H.264 stream starts at 0x100001000, and the recorder's SD DMA reaches the high
 # apertures through the address-high words. Installed capacity is unmeasured; the apertures are
-# the firmware's. The first 16 KiB granule at 0x80000000 and at 0x180000000 stays with the body's
-# bus-drain read; at 0x100000000 the stream's own page follows the drain port, so the whole
-# aperture is RAM and that bus drain is not built.
+# the firmware's. The detector's AI worker clears its arena from 0x80001000 at startup, and the
+# recorder starts its stream at 0x100001000. Both banks include their first granule as RAM so the
+# bus-drain accesses at their bases read RAM. The first granule at 0x180000000 still serves the drain.
 [[ram]]
-base = 0x80004000
-size = 0x6fffc000
+base = 0x80000000
+size = 0x70000000
 dram = true
 
 [[ram]]

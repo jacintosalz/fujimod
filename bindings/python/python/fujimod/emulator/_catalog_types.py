@@ -930,6 +930,7 @@ class BlockDeviceVariant79(TypedDict, total=False):
 class BlockDeviceVariant8(TypedDict, total=False):
     basis: Required[str]
     command_ticks: Required[int]
+    frame_counter_clock_hz: NotRequired[int | None]
     model: Required[Literal["sensor_command"]]
     reset_ticks: NotRequired[int | None]
 
@@ -940,6 +941,7 @@ class BlockDeviceVariant80(TypedDict, total=False):
     focus_statistics: NotRequired[bool]
     focus_window_coordinates: NotRequired[FocusWindowCoordinates | None]
     model: Required[Literal["imaging_preview"]]
+    receiver_frames: NotRequired[bool]
 
 
 class BlockDeviceVariant81(TypedDict, total=False):

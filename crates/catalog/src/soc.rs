@@ -206,6 +206,10 @@ pub enum BlockDevice {
     SensorCommand {
         /// Ticks from command to completion.
         command_ticks: u64,
+        /// Processor-side clock for the programmed two-segment frame counter, in Hz.
+        /// Omitted retains the receiver's configured stand-in period.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_counter_clock_hz: Option<u64>,
         /// Ticks for the sensor command window reset.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reset_ticks: Option<u64>,
@@ -756,6 +760,10 @@ pub enum BlockDevice {
     },
     /// Preview channel.
     ImagingPreview {
+        /// Complete preview statistics from the primary receiver's frame end.
+        /// Omitted retains the independent preview clock.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        receiver_frames: bool,
         /// Whether the +0x400 output fills statistics planes 0..3 with the four contrast filters
         /// over the window of words +0x7c and +0x80, rather than full-frame colour sums.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

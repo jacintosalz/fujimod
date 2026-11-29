@@ -187,6 +187,7 @@ impl Preview {
                     | "source_luma"
                     | "retain_words"
                     | "focus_filters"
+                    | "receiver_frames"
                     | "focus_window"
                     | "focus_filter_enable_bit"
                     | "focus_cells_enable_bit"
@@ -197,6 +198,14 @@ impl Preview {
             )
         }) {
             return Err("unknown preview option".into());
+        }
+        let receiver_frames = options
+            .get("receiver_frames")
+            .map(|v| v.as_bool().ok_or("preview receiver_frames must be boolean"))
+            .transpose()?
+            .unwrap_or(false);
+        if rifp && receiver_frames {
+            return Err("RIFP cannot use preview receiver frames".into());
         }
         let source_luma = options
             .get("source_luma")
@@ -370,7 +379,7 @@ impl Preview {
                     },
                 ],
                 reset_ticks: 0,
-                period_ticks: Some(delay),
+                period_ticks: (!receiver_frames).then_some(delay),
             },
             None,
         )?;
@@ -896,6 +905,95 @@ impl Device for Io {
 mod tests {
     use super::*;
     use fujimod_emulator_devices::test_host::recording::RecordingHost;
+    #[test]
+    fn receiver_frames_complete_once_at_frame_end_and_preserve_the_default_clock() {
+        use fujimod_emulator_sensor_input::{
+            sensor::{Gates, Sensor},
+            slvs::{Control, Receiver, Wiring as ReceiverWiring},
+        };
+        let make = |suffix: &str| {
+            Preview::new(
+                false,
+                Io::default(),
+                &toml::from_str(&format!("frame_period_us=1000\nsource_luma=128\n{suffix}"))
+                    .unwrap(),
+            )
+        };
+        let mut preview = make("receiver_frames=true").unwrap();
+        let Preview::Input(input) = &preview else {
+            panic!("preview input");
+        };
+        let input = input.clone();
+        let sensor = Sensor::new(None, Gates::default());
+        sensor.0.lock().unwrap().writes = 1;
+        let mut receiver = Receiver::new(
+            sensor,
+            ReceiverWiring {
+                base: 0xff940000,
+                normal_irqs: vec![154],
+                error_irqs: vec![155],
+                output_channels: vec![],
+                timing_output: false,
+                control: Control {
+                    run_mask: 0x11,
+                    run_value: 0x11,
+                    reset_pulse: 0,
+                    reset_ticks: 0,
+                },
+            },
+            1_000_000,
+            100_000,
+        )
+        .unwrap()
+        .with_input_buffer(input.clone());
+        let mut host = RecordingHost::default();
+        preview.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0001);
+        receiver.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff940000, 4, 0x11);
+        assert_eq!(preview.next_deadline(0), None);
+        host.now = 1_000_000;
+        preview.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 0);
+        host.now = 1_100_000;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        let external_state = preview.save();
+        let checkpoint = preview.checkpoint().unwrap();
+        preview.restore_checkpoint(&checkpoint).unwrap();
+        assert_eq!(preview.next_deadline(host.now), None);
+        preview.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0000);
+        host.now = 2_100_000;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        receiver.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff940000, 4, 1);
+        host.now = 9_000_000;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        let mut legacy = make("").unwrap();
+        assert_eq!(legacy.save(), make("receiver_frames=false").unwrap().save());
+        legacy.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0001);
+        assert!(legacy.next_deadline(host.now).is_some());
+        assert!(legacy.validate_checkpoint(&checkpoint).is_err());
+        assert!(legacy.restore(&external_state).is_err());
+        assert!(
+            preview
+                .validate_checkpoint(&legacy.checkpoint().unwrap())
+                .is_err()
+        );
+        assert!(preview.restore(&legacy.save()).is_err());
+        assert!(make("receiver_frames=1").is_err());
+        assert!(
+            Preview::new(
+                true,
+                Io::default(),
+                &toml::from_str("frame_period_us=1000\nsource_luma=128\nreceiver_frames=true")
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn ibuf_status_is_guest_w1c_and_statistics_use_programmed_dma() {
         let statistics = Statistics::new(

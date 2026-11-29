@@ -1855,6 +1855,15 @@
               "minimum": 0,
               "type": "integer"
             },
+            "frame_counter_clock_hz": {
+              "description": "Processor-side clock for the programmed two-segment frame counter, in Hz.\nOmitted retains the receiver's configured stand-in period.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "model": {
               "const": "sensor_command",
               "type": "string"
@@ -3859,6 +3868,10 @@
             "model": {
               "const": "imaging_preview",
               "type": "string"
+            },
+            "receiver_frames": {
+              "description": "Complete preview statistics from the primary receiver's frame end.\nOmitted retains the independent preview clock.",
+              "type": "boolean"
             }
           },
           "required": [

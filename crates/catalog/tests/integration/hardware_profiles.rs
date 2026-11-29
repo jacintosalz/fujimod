@@ -216,6 +216,7 @@ fn only_xh2s_opts_into_its_preview_output_enables() {
         .find(|row| row.block_id == "preview")
         .unwrap();
     let BlockDevice::ImagingPreview {
+        receiver_frames,
         focus_statistics,
         focus_output_enable_bits: Some(bits),
         focus_window_coordinates: Some(coordinates),
@@ -224,7 +225,15 @@ fn only_xh2s_opts_into_its_preview_output_enables() {
     else {
         panic!("X-H2S declares its preview output enables");
     };
+    assert!(*receiver_frames);
     assert!(*focus_statistics);
+    assert!(board.block_overrides.iter().any(|row| matches!(
+        &row.device,
+        BlockDevice::SensorCommand {
+            frame_counter_clock_hz: Some(72_000_000),
+            ..
+        }
+    )));
     assert_eq!((bits.filters, bits.cells, bits.auxiliary), (4, 6, 7));
     let condition = coordinates
         .when_register_word
@@ -233,20 +242,27 @@ fn only_xh2s_opts_into_its_preview_output_enables() {
     assert_eq!((condition.offset, condition.value), (0xc, 0x04340c4e));
     assert_eq!(coordinates.origin, [6, 34]);
     assert_eq!(coordinates.extent, [3120, 1040]);
-    for id in ["xt5", "x100vi", "xm5"] {
+    for id in [
+        "xt5", "x100vi", "xm5", "xh2", "xe5", "xs20", "xt50", "xt30iii", "gfx100rf",
+    ] {
         let camera = body(id);
         assert!(
             !camera
                 .hardware
-                .unwrap()
-                .board
-                .unwrap()
-                .block_overrides
+                .and_then(|hardware| hardware.board)
+                .map(|board| board.block_overrides)
+                .unwrap_or_default()
                 .iter()
                 .any(|row| matches!(
                     &row.device,
                     BlockDevice::ImagingPreview {
                         focus_output_enable_bits: Some(_),
+                        ..
+                    } | BlockDevice::ImagingPreview {
+                        receiver_frames: true,
+                        ..
+                    } | BlockDevice::SensorCommand {
+                        frame_counter_clock_hz: Some(_),
                         ..
                     }
                 ))
@@ -254,6 +270,12 @@ fn only_xh2s_opts_into_its_preview_output_enables() {
     }
     let original: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../catalog/soc/xp5/blocks/preview.json"
+    ))
+    .unwrap();
+    let default: BlockDevice = serde_json::from_value(original["device"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(default).unwrap(), original["device"]);
+    let original: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../catalog/soc/xp5/blocks/sensor.json"
     ))
     .unwrap();
     let default: BlockDevice = serde_json::from_value(original["device"].clone()).unwrap();

@@ -351,7 +351,7 @@ impl Device for InputBuffer {
     }
     fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
         let state: State = saved.decode(self.name())?;
-        if state.deadline.is_some() && (!state.armed || self.wiring.period_ticks.is_none()) {
+        if state.deadline.is_some() != (state.armed && self.wiring.period_ticks.is_some()) {
             return Err("input-buffer clock/deadline disagree".into());
         }
         Ok(())
@@ -367,7 +367,7 @@ impl Device for InputBuffer {
     fn restore(&mut self, value: &Value) -> Result<(), String> {
         let state: State = serde_json::from_value(value["state"].clone())
             .map_err(|e| format!("input-buffer checkpoint: {e}"))?;
-        if state.deadline.is_some() && (!state.armed || self.wiring.period_ticks.is_none()) {
+        if state.deadline.is_some() != (state.armed && self.wiring.period_ticks.is_some()) {
             return Err("input-buffer clock/deadline disagree".into());
         }
         *self.state.lock().unwrap() = state;

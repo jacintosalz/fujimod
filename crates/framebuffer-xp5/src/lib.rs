@@ -113,6 +113,8 @@ pub struct Decoder<'a> {
     pub bank: usize,
     pub regs: &'a [u32],
     pub formats: [Encoding; 4],
+    /// Experimental separate 2x output stage for converted OSD bit 8.
+    pub osd_double_size: bool,
 }
 impl Decoder<'_> {
     fn r(&self, o: u64) -> u32 {
@@ -303,7 +305,7 @@ impl Decoder<'_> {
                 if ctrl & 1 == 0 {
                     return Err("OSD private plane requires converter control bit0".into());
                 }
-                let (order, stride, backing_width, backing_height) = if ctrl == 1
+                let (order, stride, backing_width, backing_height) = if format == 0
                     && !emulator_codec::has_magic(&header)
                 {
                     (
@@ -369,6 +371,18 @@ impl Decoder<'_> {
                 }
                 (order, stride)
             };
+            let (mut wx, mut wy) = (wx, wy);
+            if ctrl & 0x100 != 0 && self.osd_double_size && raw_order.is_none() {
+                let [qx, qy] = sampling.ok_or("OSD double-size sampling missing")?;
+                if (qx | qy) & 1 != 0 {
+                    return Err("OSD double-size fractional Q12 ratio unresolved".into());
+                }
+                wx *= 2;
+                wy *= 2;
+                ww *= 2;
+                wh *= 2;
+                sampling = Some([qx / 2, qy / 2]);
+            }
             planes.push(Plane {
                 address,
                 stride,
@@ -391,6 +405,47 @@ impl Decoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experimental_bit8_doubles_work_and_preserves_sampling() {
+        let pixels = vec![255; 4 * 4 * 4];
+        let header = emulator_codec::encode(0x1000, 4, 4, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        regs[2] = 1 << 20;
+        let a = 0x50 / 4;
+        regs[a + 1] = 0x1000;
+        regs[a + 3] = 0x2000;
+        regs[a + 4] = 0x101;
+        regs[a + 6] = 4 | 4 << 16;
+        regs[a + 7] = 1 | 1 << 16;
+        regs[a + 8] = 4 | 4 << 16;
+        regs[a + 9] = 0x1000 | 0x1000 << 16;
+        let get = |regs: &[u32], enabled| {
+            Decoder {
+                bank: 0,
+                regs,
+                formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: enabled,
+            }
+            .planes(|_, _| Ok(header.to_vec()))
+            .unwrap()
+            .0[0]
+        };
+        let old = get(&regs, false);
+        let new = get(&regs, true);
+        assert_eq!(
+            (old.work_x, old.work_y, old.work_width, old.work_height),
+            (1, 1, 4, 4)
+        );
+        assert_eq!(
+            (new.work_x, new.work_y, new.work_width, new.work_height),
+            (2, 2, 8, 8)
+        );
+        assert_eq!(new.sampling, Some([2048, 2048]));
+        assert_eq!((new.source_width, new.source_height), (4, 4));
+        regs[a + 4] = 0x30101;
+        assert_eq!(get(&regs, true), new);
+    }
 
     #[test]
     fn converted_bgra_rows_follow_the_programmed_pitch() {
@@ -422,6 +477,7 @@ mod tests {
                 bank: 0,
                 regs: &regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: false,
             };
             let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
             let (planes, messages) = decoder.planes(read).unwrap();
@@ -443,6 +499,7 @@ mod tests {
                 bank: 0,
                 regs: &regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: false,
             };
             let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
             let (planes, _) = decoder.planes(read).unwrap();
@@ -462,6 +519,7 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::Unresolved; 4],
+            osd_double_size: false,
         };
         let error = d
             .planes(|_, _| panic!("Unresolved encoding must fail before any memory read"))
@@ -487,6 +545,7 @@ mod tests {
                 bank: 0,
                 regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                osd_double_size: false,
             }
             .planes(|address, _| {
                 assert_eq!(address, 0x2000);
@@ -526,6 +585,7 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::EmulatorConverted; 4],
+            osd_double_size: false,
         }
         .planes(|_, _| Ok(header.to_vec()))
         .unwrap_err();
@@ -552,6 +612,7 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::EmulatorConverted; 4],
+            osd_double_size: false,
         }
         .planes(|_, _| Ok(header.to_vec()))
         .unwrap()
@@ -629,6 +690,7 @@ mod tests {
             bank,
             regs,
             formats: [Encoding::Unresolved; 4],
+            osd_double_size: false,
         }
         .planes(|_, _| panic!("picture groups need no header read"))
         .map(|(planes, _)| planes)
@@ -648,6 +710,7 @@ mod tests {
                 bank,
                 regs,
                 formats: [Encoding::Unresolved; 4],
+                osd_double_size: false,
             }
             .planes(|_, _| unreachable!())
             .map(|(planes, _)| planes[0])

@@ -69,11 +69,14 @@ pub struct Display {
     base: u64,
     period_ns: Option<u64>,
     raw_formats: [Option<String>; 4],
+    #[serde(default)]
+    osd_double_size: bool,
 }
 impl Display {
     fn config(self) -> Result<(u64, display::Config), String> {
         let mut config = display::Config {
             period_ns: self.period_ns,
+            osd_double_size: self.osd_double_size,
             ..Default::default()
         };
         for (format, source) in config.raw_formats.iter_mut().zip(self.raw_formats) {

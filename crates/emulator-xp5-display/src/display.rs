@@ -38,6 +38,8 @@ pub struct Config {
     pub period_ns: Option<u64>,
     /// Diagnostic transport overrides; converter transport is the default.
     pub raw_formats: [Option<PixelOrder>; 4],
+    /// Experimental bit-8 output doubling.
+    pub osd_double_size: bool,
 }
 struct DisplayFastView {
     regs: Vec<u32>,
@@ -50,6 +52,7 @@ pub struct Display {
     period_ns: Option<u64>,
     clocks: Clocks,
     formats: [Option<PixelOrder>; 4],
+    osd_double_size: bool,
     needs_publication: bool,
     blank: Option<(u32, u32)>,
     input: Option<(u32, u32, Vec<raster::Snapshot>)>,
@@ -86,6 +89,7 @@ impl Display {
             fast_view,
             period_ns: config.period_ns,
             formats: config.raw_formats,
+            osd_double_size: config.osd_double_size,
             clocks,
             needs_publication: true,
             blank: None,
@@ -174,6 +178,7 @@ impl Display {
     fn scanout(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
         let decoder = fujimod_framebuffer_xp5::Decoder {
             bank: self.bank,
+            osd_double_size: self.osd_double_size,
             regs: &self.state.regs,
             formats: self.formats.map(|p| {
                 p.map_or(
@@ -663,6 +668,7 @@ mod tests {
             Config {
                 period_ns: Some(30_000_000),
                 raw_formats: [Some(PixelOrder::Bgra), None, None, None],
+                ..Default::default()
             },
         )
         .unwrap();

@@ -289,7 +289,10 @@ mod tests {
             .find(|window| window.kind == "imaging-input")
             .unwrap();
         assert_eq!(
-            input.options.get("idle_status").and_then(toml::Value::as_bool),
+            input
+                .options
+                .get("idle_status")
+                .and_then(toml::Value::as_bool),
             Some(true)
         );
     }

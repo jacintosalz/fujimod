@@ -1,6 +1,6 @@
 //! Common device dispatch, discovery ledger and causal wakeups.
 use fujimod_emulator_devices::bus::{FastReadValue, FastReadWord, HostRequest};
-use fujimod_emulator_devices::graph::{Mapping, validate_mappings};
+use fujimod_emulator_devices::graph::{ClockGate, Mapping, validate_mappings};
 use fujimod_emulator_devices::{Cx, Device, Host};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -28,7 +28,17 @@ struct Window {
     mappings: Vec<Mapping>,
     device: Box<dyn Device>,
     native_dependencies: Vec<usize>,
+    clock_gates: Vec<ClockGate>,
 }
+impl Window {
+    fn clock_gate(&self, address: u64) -> Option<&ClockGate> {
+        self.clock_gates.iter().find(|gate| {
+            (gate.mapping.base..gate.mapping.base + gate.mapping.size).contains(&address)
+        })
+    }
+}
+
+const UNCLOCKED_MMIO: &str = "unclocked-mmio";
 
 /// One device's complete typed state and its bus wiring.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +46,7 @@ pub struct DeviceState {
     pub kind: String,
     pub mappings: Vec<Mapping>,
     pub native_dependencies: Vec<usize>,
+    pub clock_gates: Vec<ClockGate>,
     pub checkpoint: fujimod_emulator_devices::checkpoint::Checkpoint,
 }
 
@@ -160,6 +171,8 @@ pub(super) struct Checkpoint {
     #[serde(skip)]
     devices: Vec<fujimod_emulator_devices::checkpoint::Checkpoint>,
     windows: Vec<(Vec<Mapping>, Vec<usize>)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    clock_gates: BTreeMap<usize, Vec<ClockGate>>,
     mode: Mode,
     continue_refusals: bool,
     transactions: Option<Transactions>,
@@ -208,6 +221,13 @@ impl Bus {
                 .iter()
                 .map(|w| (w.mappings.clone(), w.native_dependencies.clone()))
                 .collect(),
+            clock_gates: self
+                .windows
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| !w.clock_gates.is_empty())
+                .map(|(id, w)| (id, w.clock_gates.clone()))
+                .collect(),
             mode: self.mode,
             continue_refusals: self.continue_refusals,
             transactions: self.transactions.clone(),
@@ -226,13 +246,19 @@ impl Bus {
             return Err("keyframe execution mode differs".into());
         }
         if self.windows.len() != saved.devices.len()
-            || self
-                .windows
-                .iter()
-                .zip(&saved.windows)
-                .any(|(node, (maps, deps))| {
-                    &node.mappings != maps || &node.native_dependencies != deps
-                })
+            || self.windows.iter().zip(&saved.windows).enumerate().any(
+                |(id, (node, (maps, deps)))| {
+                    &node.mappings != maps
+                        || &node.native_dependencies != deps
+                        || node.clock_gates.as_slice()
+                            != saved
+                                .clock_gates
+                                .get(&id)
+                                .map(Vec::as_slice)
+                                .unwrap_or_default()
+                },
+            )
+            || saved.clock_gates.keys().any(|&id| id >= self.windows.len())
         {
             return Err("keyframe device graph differs".into());
         }
@@ -279,6 +305,7 @@ impl Bus {
                     kind: node.device.name().to_owned(),
                     mappings: node.mappings.clone(),
                     native_dependencies: node.native_dependencies.clone(),
+                    clock_gates: node.clock_gates.clone(),
                     checkpoint: node
                         .device
                         .checkpoint()
@@ -286,19 +313,6 @@ impl Bus {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut frontier = self
-            .unknown
-            .iter()
-            .map(|(site, r)| {
-                json!({
-                    "first":r.first,"count":r.count,"tick":r.tick,"pcs":r.pcs,"model":r.model,
-                    "kind":site.kind,"device":site.device,"phase":site.phase,"cpu":site.cpu,
-                    "pc":site.pc,"address":site.address,"size":site.size,"write":site.write,
-                    "value":site.value,"message":site.message,
-                })
-            })
-            .collect::<Vec<_>>();
-        frontier.sort_by_key(|r| r["first"].as_u64().unwrap());
         Ok(State {
             mode: self.mode,
             unmodeled: self
@@ -313,7 +327,7 @@ impl Bus {
                 .collect(),
             discovery_shadow: json!(self.shadow.iter().collect::<Vec<_>>()),
             continue_refusals: self.continue_refusals,
-            frontier: Value::Array(frontier),
+            frontier: Value::Array(self.frontier(None)),
             skipped_deadlines: self.skipped_deadlines.clone(),
             touched: self.touched.clone(),
             dirty: self.dirty.clone(),
@@ -421,6 +435,7 @@ impl Bus {
         let mut dependencies = Vec::new();
         for node in graph.nodes {
             let id = bus.register_windows(node.mappings, node.device)?;
+            bus.windows[id].clock_gates = node.clock_gates;
             dependencies.push((id, node.native_dependencies));
         }
         for (device, sources) in dependencies {
@@ -561,6 +576,10 @@ impl Bus {
         let mut reads = Vec::new();
         for node in &self.windows {
             for mapping in &node.mappings {
+                // Published reads bypass ordinary dispatch and its fault ledger.
+                if node.clock_gate(mapping.base).is_some() {
+                    continue;
+                }
                 let Some(mapping_end) = mapping.base.checked_add(mapping.size) else {
                     continue;
                 };
@@ -627,6 +646,7 @@ impl Bus {
             mappings,
             device,
             native_dependencies: vec![],
+            clock_gates: vec![],
         });
         self.dependents.push(vec![]);
         self.dirty.push(false);
@@ -803,9 +823,11 @@ impl Bus {
             return None;
         }
         let device = self.window_at(address, size)?;
-        let value = self.windows[device]
-            .device
-            .read_without_advance(address, size, at)?;
+        let node = &self.windows[device];
+        if node.clock_gate(address).is_some() {
+            return None;
+        }
+        let value = node.device.read_without_advance(address, size, at)?;
         // The ordinary read would wake each direct dependent. The proposed
         // read can do that cheaply only when none is due and its published
         // deadline would not change at this precise tick.
@@ -843,15 +865,19 @@ impl Bus {
     pub fn poll_stable(&self, address: u64, size: u8) -> bool {
         self.transactions.is_none()
             && self.mode == Mode::Strict
-            && self
-                .window_at(address, size)
-                .is_some_and(|id| self.windows[id].device.poll_stable(address, size))
+            && self.window_at(address, size).is_some_and(|id| {
+                let node = &self.windows[id];
+                node.clock_gate(address).is_none() && node.device.poll_stable(address, size)
+            })
     }
     /// The model that answers an access, as `dispatch` finds it.
     /// The device whose window answers every read of the 4 KiB page at
     /// `page` and offers it for execution (`ExecuteInPlace`), with its epoch.
     pub fn execute_in_place(&self, page: u64) -> Option<(usize, u64)> {
         let id = self.window_at(page, 4)?;
+        if self.windows[id].clock_gate(page).is_some() {
+            return None;
+        }
         self.windows[id]
             .mappings
             .iter()
@@ -937,6 +963,39 @@ impl Bus {
                     })
                 })
         });
+        if let Some(id) = index
+            && let Some(gate) = self.windows[id].clock_gate(address)
+            && !self.windows[id]
+                .device
+                .mmio_clock_ready(gate.mapping.base, host.now())
+        {
+            let stall = gate.stall;
+            let model = self.windows[id].device.name();
+            let message = format!("{} is unclocked", gate.block);
+            self.record_frontier(
+                host.now(),
+                Site {
+                    kind: UNCLOCKED_MMIO.into(),
+                    device: Some(id),
+                    phase: if value.is_some() { "write" } else { "read" }.into(),
+                    cpu: Some(cpu),
+                    pc,
+                    address: Some(address),
+                    size: Some(size),
+                    write: Some(value.is_some()),
+                    value: value.map(|value| value & mask),
+                    message: message.clone(),
+                },
+                Some(model),
+            );
+            return if stall {
+                Err(format!(
+                    "{message}: CPU{cpu} stalled at PC={pc:#x} accessing {address:#x}"
+                ))
+            } else {
+                Ok(0)
+            };
+        }
         let mut supported = false;
         let mut reason = None;
         let mut continuation = None;
@@ -1378,10 +1437,15 @@ impl Bus {
         }).collect();
         self.state_with_devices(Value::Array(devices))
     }
-    fn state_with_devices(&self, devices: Value) -> Value {
+    pub(super) fn clock_faults(&self) -> Vec<Value> {
+        self.frontier(Some(UNCLOCKED_MMIO))
+    }
+
+    fn frontier(&self, kind: Option<&str>) -> Vec<Value> {
         let mut frontier = self
             .unknown
             .iter()
+            .filter(|(site, _)| kind.is_none_or(|kind| site.kind == kind))
             .map(|(site, r)| {
                 json!({
                     "first":r.first,"count":r.count,"tick":r.tick,"pcs":r.pcs,"model":r.model,
@@ -1392,9 +1456,13 @@ impl Bus {
             })
             .collect::<Vec<_>>();
         frontier.sort_by_key(|r| r["first"].as_u64().unwrap());
+        frontier
+    }
+
+    fn state_with_devices(&self, devices: Value) -> Value {
         let mut state = json!({"mode":self.mode.name(),
             "unmodeled":self.unknown.iter().filter(|(site,_)|site.kind=="unmodeled-mmio").map(|(site,r)|json!({"address":site.address,"pc":site.pc,"reads":r.reads,"writes":r.writes,"sizes":r.sizes,"cpus":r.cpus,"values":r.values,"values_omitted":r.values_omitted,"reasons":r.reasons})).collect::<Vec<_>>(),"discovery_shadow":self.shadow.iter().collect::<Vec<_>>(),
-            "continue_refusals":self.continue_refusals,"frontier":frontier});
+            "continue_refusals":self.continue_refusals,"frontier":self.frontier(None)});
         state["devices"] = devices;
         state
     }

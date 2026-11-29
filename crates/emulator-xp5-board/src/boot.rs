@@ -1837,8 +1837,56 @@ fn block_window(
         }
         BlockDevice::ImagingPaf { .. } => "imaging-paf",
         BlockDevice::ImagingPreview {
-            focus_statistics, ..
+            focus_statistics,
+            focus_output_enable_bits,
+            focus_window_coordinates,
+            ..
         } => {
+            if let Some(bits) = focus_output_enable_bits {
+                options.insert(
+                    "focus_filter_enable_bit".into(),
+                    integer(u64::from(bits.filters)),
+                );
+                options.insert(
+                    "focus_cells_enable_bit".into(),
+                    integer(u64::from(bits.cells)),
+                );
+                options.insert(
+                    "focus_auxiliary_enable_bit".into(),
+                    integer(u64::from(bits.auxiliary)),
+                );
+            }
+            if let Some(rectangle) = focus_window_coordinates {
+                if let Some(selector) = &rectangle.when_register_word {
+                    options.insert(
+                        "focus_window_register_match".into(),
+                        toml::Value::Array(vec![
+                            integer(u64::from(selector.offset)),
+                            integer(u64::from(selector.value)),
+                        ]),
+                    );
+                }
+                options.insert(
+                    "focus_window_origin".into(),
+                    toml::Value::Array(
+                        rectangle
+                            .origin
+                            .iter()
+                            .map(|v| integer(u64::from(*v)))
+                            .collect(),
+                    ),
+                );
+                options.insert(
+                    "focus_window_extent".into(),
+                    toml::Value::Array(
+                        rectangle
+                            .extent
+                            .iter()
+                            .map(|v| integer(u64::from(*v)))
+                            .collect(),
+                    ),
+                );
+            }
             if *focus_statistics {
                 options.insert("focus_filters".into(), toml::Value::Boolean(true));
                 options.insert("focus_window".into(), toml::Value::Boolean(true));

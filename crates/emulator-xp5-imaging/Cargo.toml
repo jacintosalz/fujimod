@@ -16,6 +16,7 @@ fujimod-emulator-imaging.workspace = true
 fujimod-emulator-sensor-input.workspace = true
 fujimod-emulator-xp5-io.workspace = true
 fujimod-emulator-devices.workspace = true
+half = "2"
 serde_json = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 toml = "1.1"

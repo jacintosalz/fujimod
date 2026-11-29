@@ -5,6 +5,12 @@
   "base": 4292870144,
   "size": 4096,
   "kind": "imaging-controller",
+  "interrupts": [
+    {
+      "output": "irq",
+      "line": 224
+    }
+  ],
   "device": {
     "model": "register_block",
     "idle_bits": [],
@@ -15,7 +21,8 @@
     {
       "kind": "located",
       "firmware_ids": [
-        "x100vi-131"
+        "x100vi-131",
+        "xh2s-730"
       ]
     }
   ]

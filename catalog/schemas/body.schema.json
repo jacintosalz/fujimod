@@ -1,5 +1,92 @@
 {
   "$defs": {
+    "AfTensorHead": {
+      "additionalProperties": false,
+      "description": "One square grid and its three width/height anchor pairs.",
+      "properties": {
+        "anchors": {
+          "items": {
+            "items": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "grid": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "grid",
+        "anchors"
+      ],
+      "type": "object"
+    },
+    "AfTensorLayout": {
+      "additionalProperties": false,
+      "description": "Layout of packed anchor-grid outputs for a detector scene.",
+      "properties": {
+        "eye_classes": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "face_class": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "heads": {
+          "items": {
+            "$ref": "#/$defs/AfTensorHead"
+          },
+          "type": "array"
+        },
+        "network_size": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source_crop": {
+          "description": "Left, top, width and height in source-image units.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        }
+      },
+      "required": [
+        "network_size",
+        "source_crop",
+        "heads",
+        "face_class",
+        "eye_classes"
+      ],
+      "type": "object"
+    },
     "AperturePosition": {
       "additionalProperties": false,
       "description": "An aperture mechanism position and f-number.",
@@ -195,6 +282,41 @@
             "part_id",
             "source",
             "seeds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Detector scenario layout for a command-driven AF accelerator.",
+          "properties": {
+            "block_id": {
+              "type": "string"
+            },
+            "delay_ticks": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "af_inputs",
+              "type": "string"
+            },
+            "layout": {
+              "$ref": "#/$defs/AfTensorLayout"
+            },
+            "mailbox_from_boot": {
+              "description": "Mailbox displacement from the coprocessor's programmed boot address.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "block_id",
+            "layout",
+            "mailbox_from_boot",
+            "delay_ticks"
           ],
           "type": "object"
         }

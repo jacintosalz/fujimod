@@ -939,6 +939,8 @@ pub enum DisplayMixOrder {
 pub enum PeripheralClockStart {
     /// First connection of the HDMI sink, through the transmitter input.
     HdmiSink,
+    /// The XP5 LZ/OSD engine's clock-controller latch.
+    LzClock,
 }
 
 /// Opt-in response to accesses before a peripheral's hardware clock starts.

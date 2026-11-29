@@ -1054,6 +1054,9 @@ pub fn register_all(
         resources.storage.as_ref().filter(|_| aperture),
     )?;
     audio::register_all(bus, windows)?;
+    for window in windows.iter().filter(|w| w.kind == "lz") {
+        lz::wire_clock(bus, window)?;
+    }
     // Sensor command completion changes the receiver's active source. No
     // periodic polling deadline is needed to observe that causal edge.
     let sensors: Vec<_> = windows

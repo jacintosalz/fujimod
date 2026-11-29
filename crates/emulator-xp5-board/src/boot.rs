@@ -645,6 +645,9 @@ pub fn windows_from_blocks(
                     (
                         PeripheralClockStart::HdmiSink,
                         Some(BlockDevice::HdmiTransmitter { .. })
+                    ) | (
+                        PeripheralClockStart::LzClock,
+                        Some(BlockDevice::Decompressor { .. })
                     )
                 )
         }) {

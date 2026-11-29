@@ -631,9 +631,34 @@ pub fn windows_from_blocks(
             return Err(format!("XP5 processor emulation names unknown block {id}"));
         }
     }
+    // Match the catalog's other board builders: body facts override the shared SoC
+    // device, and the last override for a block wins.
+    let overrides = resolved
+        .board()
+        .map(|board| board.block_overrides.as_slice())
+        .unwrap_or_default();
+    for item in overrides {
+        if !selection
+            .soc
+            .blocks
+            .iter()
+            .any(|block| block.id == item.block_id)
+        {
+            return Err(format!(
+                "body override names absent SoC {} block {}",
+                selection.soc.id, item.block_id
+            ));
+        }
+    }
     let mut devices = Vec::new();
     for block in &selection.soc.blocks {
-        let Some(device) = &block.device else {
+        let Some(device) = overrides
+            .iter()
+            .rev()
+            .find(|item| item.block_id == block.id)
+            .map(|item| &item.device)
+            .or(block.device.as_ref())
+        else {
             continue;
         };
         if let Some((kind, options)) = block_window(
@@ -3249,6 +3274,67 @@ mod image_sensor_tests {
         assert_eq!(options.get("read_gate"), Some(&gate(0x51, 8)));
         assert_eq!(options.get("standby_gate"), Some(&gate(0, 1)));
         assert!(!options.contains_key("frame_timing_readout"));
+    }
+
+    #[test]
+    fn body_device_overrides_reach_the_factory_and_last_entry_wins() {
+        use fujimod_catalog::{profiles::BlockOverride, soc::BlockDevice};
+        let mut resolved = ResolvedConfiguration::bundled("xt5-431").unwrap();
+        let windows = |resolved: &ResolvedConfiguration| {
+            super::device_windows(resolved, &super::catalog_dram(resolved))
+        };
+        let baseline = windows(&resolved).unwrap();
+        let make = |id: &str, enabled| BlockOverride {
+            block_id: id.into(),
+            device: BlockDevice::ImagingPreview {
+                focus_statistics: enabled,
+                basis: "test preview selection".into(),
+            },
+        };
+        let overrides = &mut resolved
+            .reference
+            .body
+            .hardware
+            .as_mut()
+            .unwrap()
+            .board
+            .as_mut()
+            .unwrap()
+            .block_overrides;
+        overrides.extend([make("preview", false), make("preview", true)]);
+        let selected = windows(&resolved).unwrap();
+        let preview = selected
+            .iter()
+            .find(|w| w.kind == "imaging-preview")
+            .unwrap();
+        assert_eq!(preview.options["focus_filters"].as_bool(), Some(true));
+        resolved
+            .reference
+            .body
+            .hardware
+            .as_mut()
+            .unwrap()
+            .board
+            .as_mut()
+            .unwrap()
+            .block_overrides
+            .clear();
+        assert_eq!(
+            serde_json::to_vec(&baseline).unwrap(),
+            serde_json::to_vec(&windows(&resolved).unwrap()).unwrap()
+        );
+        resolved
+            .reference
+            .body
+            .hardware
+            .as_mut()
+            .unwrap()
+            .board
+            .as_mut()
+            .unwrap()
+            .block_overrides
+            .push(make("absent-controller", true));
+        assert!(windows(&resolved).unwrap_err().contains("absent SoC"));
     }
 
     #[test]

@@ -573,6 +573,23 @@ impl ReszJob {
         word(src) & 7 == 0 && word(src + 4) == 0
     }
 
+    /// Both sides of a packed DMA job address one plane. The second address may
+    /// repeat the first. A separate second plane needs a different data path.
+    fn packed_dma(&self) -> bool {
+        let format = self.words[&0x10];
+        let address =
+            |o: u64| (u64::from(self.words[&o] & 7) << 32) | u64::from(self.words[&(o + 4)]);
+        let single_plane = |o| {
+            let first = address(o);
+            let second = address(o + 8);
+            first != 0 && (second == 0 || second == first)
+        };
+        format & 3 < 2
+            && (format >> 4) & 3 < 2
+            && single_plane(self.layout.source)
+            && single_plane(self.layout.output)
+    }
+
     /// Scale a two-plane 4:2:0 picture to the two-plane destination, nearest neighbour; the
     /// chroma plane takes the Cb, Cr pair at the chroma site of each output pixel pair.
     /// `inline` replaces a zero source address (the RIFP inline stream). Returns the log line.
@@ -1333,14 +1350,14 @@ fn rifp_lines(
     Ok(out)
 }
 
-/// RESZ 0xffd0c000 or RZL2 0xff984000 ([`Layout`]): a completion stub that, with the still
-/// path, scales at each start (see the module notes). Without it (`rifp` `None`) it is the stub
-/// alone.
+/// RESZ 0xffd0c000 or RZL2 0xff984000 ([`Layout`]): a completion stub with
+/// optional scaling for still, movie and addressed packed-picture jobs.
 pub struct Resz {
     base: u64,
     layout: &'static Layout,
     stub: CompletionStub,
     rifp: Option<YcOutput>,
+    packed_dma: bool,
     /// The movie path ([`Resz::with_movie_path`]): the RIFP inline picture for two-plane jobs.
     movie: Option<YcOutput>,
     /// Two-plane jobs take the movie path ([`Resz::with_movie_path`]).
@@ -1365,11 +1382,18 @@ impl Resz {
             layout,
             stub,
             rifp,
+            packed_dma: false,
             movie: None,
             two_plane: false,
             raw_movie: false,
         }
     }
+    /// Scale addressed packed 4:2:2 jobs independently of the inline RIFP still path.
+    pub fn with_packed_dma(mut self) -> Self {
+        self.packed_dma = true;
+        self
+    }
+
     /// The movie path (`XT5_MOVIE_PATH=real`): a start whose destination is two-plane 4:2:0
     /// ([`ReszJob::two_plane`]) scales at once from its source planes or, with source address
     /// 0 (RCIZ: the queue starts RESZ before the RIFP run that feeds it), waits in `output` for
@@ -1475,8 +1499,13 @@ impl Device for Resz {
                     Err(e) => cx.log(&format!("{e}; nothing written")),
                 }
             }
-        } else if let Some(rifp) = &self.rifp
-            && let Err(e) = self.start(cx, job, rifp)
+        } else if let Some(rifp) = &self.rifp {
+            if let Err(e) = self.start(cx, job, rifp) {
+                cx.fail(e);
+            }
+        } else if self.packed_dma
+            && job.packed_dma()
+            && let Err(e) = job.scale(cx, None)
         {
             cx.fail(e);
         }

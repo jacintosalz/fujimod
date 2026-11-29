@@ -667,6 +667,10 @@ pub fn windows_from_blocks(
                 let order = toml::Value::try_from(order).map_err(|e| e.to_string())?;
                 options.insert("mix_order".into(), order);
             }
+            // X-H2S still playback uses the memory-to-memory scaler path.
+            if selection.body.id == "xh2s" && matches!(kind, "imaging-resz" | "imaging-rzl2") {
+                options.insert("packed_dma".into(), toml::Value::Boolean(true));
+            }
             if !options.contains_key("registers")
                 && block
                     .registers

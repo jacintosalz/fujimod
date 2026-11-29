@@ -350,8 +350,8 @@ pub fn register_all(
         };
         bus.register(w.base, w.size, Box::new(device))?;
     }
-    // RESZ 0xffd0c000 and RZL2 0xff984000: the completion stubs of 55-develop-stubs.toml that
-    // also scale with the still path.
+    // RESZ and RZL2 scale with the still path. A window with packed_dma also
+    // scales addressed packed pictures independently of the sensor path.
     // The advanced-filter scaler 0xff983000 is the same stub; it scales at every start, with
     // or without the still path (its live-view user reads the destination as the panel picture).
     for w in windows.iter().filter(|w| {
@@ -372,6 +372,11 @@ pub fn register_all(
         }
         let mut options = w.options.clone();
         options.remove("inline_source");
+        let packed_dma = match options.remove("packed_dma") {
+            Some(toml::Value::Boolean(enabled)) => enabled,
+            Some(_) => return Err("packed_dma must be a boolean".into()),
+            None => false,
+        };
         let options: fujimod_emulator_xp5_io::completion_stub::Options =
             toml::Value::Table(options)
                 .try_into()
@@ -390,6 +395,11 @@ pub fn register_all(
                     stub,
                     (still_path || always).then(|| yc_output.clone()),
                 );
+                let resz = if packed_dma {
+                    resz.with_packed_dma()
+                } else {
+                    resz
+                };
                 let resz = if movie_path && !always {
                     resz.with_movie_path(yc_output.clone())
                 } else {
@@ -569,6 +579,97 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_xh2s_default_scalers_move_packed_pixels() {
+        use fujimod_emulator_devices::{Cx, test_host::recording::RecordingHost};
+        use fujimod_emulator_xp5_imaging::imaging::still::{RESZ, RZL2};
+
+        const SOURCE: u64 = 0x1000;
+        const DESTINATION: u64 = SOURCE + 0x100;
+        let resolved =
+            fujimod_catalog_resolution::ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let mut windows =
+            crate::boot::device_windows(&resolved, &crate::boot::catalog_dram(&resolved)).unwrap();
+        windows.retain(|window| matches!(window.kind.as_str(), "imaging-resz" | "imaging-rzl2"));
+        let mut bus = DeviceGraph::new();
+        register_all(
+            &mut bus,
+            &windows,
+            &fujimod_emulator_devices::xp5::pins::Pins::shared(),
+        )
+        .unwrap();
+        for (layout, done) in [(&RESZ, 0x10c), (&RZL2, 0x104)] {
+            let window = windows
+                .iter()
+                .find(|window| window.kind == layout.kind)
+                .unwrap();
+            let node = bus.at(window.base).unwrap();
+            let scaler = &mut bus.nodes[node].device;
+            let mut host = RecordingHost {
+                ram_base: SOURCE,
+                ram: vec![0xee; 0x200],
+                ..Default::default()
+            };
+            // Two rows of packed Y0, Y1, Cb, Cr with a 12-byte source stride.
+            host.ram[..8].copy_from_slice(&[10, 20, 90, 140, 30, 40, 100, 150]);
+            host.ram[12..20].copy_from_slice(&[50, 60, 110, 160, 70, 80, 120, 170]);
+            let mut cx = Cx::new(&mut host, 0, 0, 0);
+            for (offset, value) in [
+                (0x10, 0x100),
+                (0x14, 1 << 16 | 3),
+                (0x1c, 1 << 16 | 3),
+                (0x20, 1 << 16 | 1),
+                (layout.source + 4, SOURCE),
+                (layout.source + 0xc, SOURCE),
+                (layout.source + 0x10, 12),
+                (layout.output + 4, DESTINATION),
+                (layout.output + 0x10, 8),
+                (0x04, 1),
+            ] {
+                scaler.write(&mut cx, window.base + offset, 4, value);
+            }
+            assert_eq!(cx.refusal(), None);
+            host.now = scaler.next_deadline(0).expect("scaler completion");
+            let mut cx = Cx::new(&mut host, 0, 0, 0);
+            scaler.advance(&mut cx);
+            assert_eq!(scaler.read(&mut cx, window.base + done, 4) & 1, 1);
+            assert_eq!(
+                host.bytes(DESTINATION, 12).unwrap(),
+                [10, 30, 90, 140, 0xee, 0xee, 0xee, 0xee, 50, 70, 110, 160],
+                "{} did not write the packed pixels",
+                layout.block
+            );
+
+            // A capture job can select the same format class and program a
+            // distinct second source plane. The packed model must leave it alone.
+            host.ram[0x100..0x10c].fill(0xee);
+            let now = host.now;
+            let mut cx = Cx::new(&mut host, 0, 0, 0);
+            scaler.write(&mut cx, window.base + layout.source + 0xc, 4, SOURCE + 0x40);
+            scaler.write(&mut cx, window.base + 4, 4, 1);
+            assert_eq!(cx.refusal(), None);
+            host.now = scaler.next_deadline(now).expect("scaler completion");
+            let mut cx = Cx::new(&mut host, 0, 0, 0);
+            scaler.advance(&mut cx);
+            assert_eq!(scaler.read(&mut cx, window.base + done, 4) & 1, 1);
+            assert_eq!(host.bytes(DESTINATION, 12).unwrap(), [0xee; 12]);
+        }
+    }
+
+    #[test]
+    fn the_xt5_and_xe5_scaler_defaults_keep_the_opt_in_paths() {
+        for id in ["xt5-431", "xe5-112"] {
+            let resolved = fujimod_catalog_resolution::ResolvedConfiguration::bundled(id).unwrap();
+            let windows =
+                crate::boot::device_windows(&resolved, &crate::boot::catalog_dram(&resolved))
+                    .unwrap();
+            for kind in ["imaging-resz", "imaging-rzl2"] {
+                let window = windows.iter().find(|window| window.kind == kind).unwrap();
+                assert!(!window.options.contains_key("packed_dma"), "{id} {kind}");
+            }
+        }
     }
 
     /// A statistics window marked `ram` registers no device over the guest's RAM; an unmarked

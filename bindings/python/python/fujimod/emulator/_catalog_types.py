@@ -5014,7 +5014,7 @@ class PeripheralClockGate(TypedDict, total=False):
     start: Required[PeripheralClockStart]
 
 
-type PeripheralClockStart = Literal["hdmi-sink"]
+type PeripheralClockStart = Literal["hdmi-sink", "lz-clock"]
 
 
 type PeripheralPart = (

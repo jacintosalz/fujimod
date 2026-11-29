@@ -3219,6 +3219,64 @@ mod gpio_feedback_tests {
     }
 
     #[test]
+    fn xh2s_companion_ready_can_rise_again_after_power_off() {
+        let wires = feedback(&resolved("xh2s-730")).unwrap();
+        let wire = wires
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|wire| wire["port"] == 1 && wire["bit"] == 14)
+            .expect("companion supply drives its ready feedback");
+        assert_eq!(wire["input_port"], 0);
+        assert_eq!(wire["input_pin"], 4);
+        assert_eq!(wire["rise_delay"], 30_000_000);
+        use fujimod_emulator_devices::{
+            Cx, Device, parts::gpio::Feedback, test_host::recording::RecordingHost, xp5::pins::Pins,
+        };
+        use fujimod_emulator_xp5_io::gpio::Gpio;
+        let wire: Feedback = serde_json::from_value(wire.clone()).unwrap();
+        let pins = Pins::shared();
+        let mut gpio = Gpio::new(0xff907000, pins.clone(), false, vec![])
+            .unwrap()
+            .with_feedback(vec![wire])
+            .unwrap();
+        let mut host = RecordingHost::default();
+        gpio.write(
+            &mut Cx::new(&mut host, 0, 0, 0),
+            0xff907040,
+            4,
+            (1 << 30) | (1 << 14),
+        );
+        host.now = 30_000_000;
+        gpio.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(pins.lock().unwrap().level(0, 4), 1);
+        gpio.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff907040, 4, 1 << 30);
+        assert_eq!(
+            pins.lock().unwrap().level(0, 4),
+            0,
+            "ready must fall with the supply"
+        );
+        gpio.write(
+            &mut Cx::new(&mut host, 0, 0, 0),
+            0xff907040,
+            4,
+            (1 << 30) | (1 << 14),
+        );
+        host.now = 59_999_999;
+        gpio.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(pins.lock().unwrap().level(0, 4), 0);
+        host.now = 60_000_000;
+        let mut cx = Cx::new(&mut host, 0, 0, 0);
+        gpio.advance(&mut cx);
+        assert_eq!(
+            pins.lock().unwrap().level(0, 4),
+            1,
+            "second startup gets a new ready edge"
+        );
+        assert!(cx.refusal().is_none());
+    }
+
+    #[test]
     fn a_body_without_feedback_leaves_the_gpio_window_unchanged() {
         let mut resolved = resolved("xt5-431");
         resolved

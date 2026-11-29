@@ -6,21 +6,23 @@
   "dram_bytes": 2147483648,
   "hardware": {
     "board": {
-      "dram_basis": "The stock bus-drain helpers split memory at 0x80000000; the first region ends there. Memory above it (0x80000000..0x98000000) is used by a debug-gated memory test at 0x306b1d4, so installed capacity is larger and unmeasured.",
-      "limits": [],
       "block_overrides": [
         {
           "block_id": "preview",
           "device": {
             "model": "imaging_preview",
+            "receiver_frames": true,
             "focus_statistics": true,
             "focus_output_enable_bits": {
               "filters": 4,
               "cells": 6,
               "auxiliary": 7
             },
-            "basis": "The preview output enables differ from the default XP5 layout: first enable word bit 4 controls +0x400, bit 6 controls +0x410, bit 7 controls +0x418/+0x420. AE remains at +0x428 on bit 9. The exercised fast AF input uses an active rectangle (6,34,3120,1040), scoped to the programmed input-dimensions CSR +0x0c=0x04340c4e; other input words retain the default window mapping. Filter gains and optical calibration remain functional approximations. The emulation approximation completes preview statistics at the primary receiver frame end, before delivering that edge interrupt. This produces matched frame and bank observations in the exercised AF path; physical topology and edge ordering remain unmeasured.",
             "focus_window_coordinates": {
+              "when_register_word": {
+                "offset": 12,
+                "value": 70519886
+              },
               "origin": [
                 6,
                 34
@@ -28,13 +30,9 @@
               "extent": [
                 3120,
                 1040
-              ],
-              "when_register_word": {
-                "offset": 12,
-                "value": 70519886
-              }
+              ]
             },
-            "receiver_frames": true
+            "basis": "The preview output enables differ from the default XP5 layout: first enable word bit 4 controls +0x400, bit 6 controls +0x410, bit 7 controls +0x418/+0x420. AE remains at +0x428 on bit 9. The exercised fast AF input uses an active rectangle (6,34,3120,1040), scoped to the programmed input-dimensions CSR +0x0c=0x04340c4e; other input words retain the default window mapping. Filter gains and optical calibration remain functional approximations. The emulation approximation completes preview statistics at the primary receiver frame end, before delivering that edge interrupt. This produces matched frame and bank observations in the exercised AF path; physical topology and edge ordering remain unmeasured."
           }
         },
         {
@@ -46,7 +44,9 @@
             "basis": "The programmed controller frame period combines the first count times its period and the remaining count times the second period. A nominal 72 MHz source matches the exercised readouts; physical source and timing-update boundary remain unmeasured. Undecoded configurations retain the receiver stand-in period. This is an opt-in mode-1 timing approximation: the physical clock selection, counter latch boundary and other modes remain unmeasured. The next scheduled frame samples the current valid counter words; already pending deadlines retain their previous period, and intermediate writes can expose mixed old/new words."
           }
         }
-      ]
+      ],
+      "dram_basis": "The stock bus-drain helpers split memory at 0x80000000; the first region ends there. Memory above it (0x80000000..0x98000000) is used by a debug-gated memory test at 0x306b1d4, so installed capacity is larger and unmeasured.",
+      "limits": []
     },
     "inputs": {
       "kind": "xp5",
@@ -274,8 +274,7 @@
       {
         "output_connection_id": "companion-peer-request",
         "input_connection_id": "companion-peer-ready",
-        "rise_ns": 30000000,
-        "latch_high": true
+        "rise_ns": 30000000
       },
       {
         "output_connection_id": "sensor-power-enable",

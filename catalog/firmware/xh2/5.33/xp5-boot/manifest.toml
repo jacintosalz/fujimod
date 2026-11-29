@@ -30,11 +30,22 @@ dram = true
 # 0xf at 0x18f49f4): 0+0x80000000, 0x80000000+0x70000000, 0x100000000+0x80000000 and
 # 0x180000000+0x80000000. The drain helper's 0x80000000 read (0x14d1c44) therefore reads
 # RAM, as the X-T5's slot 1 does: the body's bus drain there lies in DRAM and is not built.
-# Installed capacity is unmeasured; the two regions above 4 GiB are not declared until the
-# firmware reaches them.
 [[ram]]
 base = 0x80000000
 size = 0x70000000
+dram = true
+
+# The 5.33 DDR table at 0x18eb9f8 declares both high banks. The stock Movie setup accesses
+# 0x118fb88ec in the first bank. As on the X-H2S, the first 16 KiB of the 6 GiB aperture stays
+# with the body's bus-drain read. These are the firmware apertures; capacity is unmeasured.
+[[ram]]
+base = 0x100000000
+size = 0x80000000
+dram = true
+
+[[ram]]
+base = 0x180004000
+size = 0x7fffc000
 dram = true
 
 # Companion SRAM, main view (the SoC's companion-sram region): 0x13fb120 copies the

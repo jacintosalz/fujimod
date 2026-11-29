@@ -6,6 +6,49 @@
   "dram_bytes": 2147483648,
   "hardware": {
     "board": {
+      "block_overrides": [
+        {
+          "block_id": "preview",
+          "device": {
+            "model": "imaging_preview",
+            "receiver_frames": true,
+            "focus_statistics": true,
+            "focus_output_enable_bits": {
+              "filters": 4,
+              "cells": 6,
+              "auxiliary": 7
+            },
+            "focus_window_coordinates": {
+              "when_register_word": {
+                "offset": 12,
+                "value": 70519886
+              },
+              "origin": [
+                6,
+                34
+              ],
+              "extent": [
+                3120,
+                1040
+              ]
+            },
+            "basis": "The preview output enables differ from the default XP5 layout: first enable word bit 4 controls +0x400, bit 6 controls +0x410, bit 7 controls +0x418/+0x420. AE remains at +0x428 on bit 9. The exercised fast AF input uses an active rectangle (6,34,3120,1040), scoped to the programmed input-dimensions CSR +0x0c=0x04340c4e; other input words retain the default window mapping. Filter gains and optical calibration remain functional approximations. The emulation approximation completes preview statistics at the primary receiver frame end, before delivering that edge interrupt. This produces matched frame and bank observations in the exercised AF path; physical topology and edge ordering remain unmeasured."
+          }
+        },
+        {
+          "block_id": "sensor",
+          "device": {
+            "model": "sensor_command",
+            "command_ticks": 1000,
+            "frame_counter_clock_hz": 72000000,
+            "frame_counter_clock_when_register_word": {
+              "offset": 12,
+              "value": 70519886
+            },
+            "basis": "The two-segment controller counter combines first count times first period and remaining count times second period. The 72 MHz source is fitted to one mode: 576 times 1250 cycles in 10 ms. The clock query and physical source are not decoded. Apply this approximation only while the connected preview dimension word is 0x04340c4e; other input configurations retain their configured period. Physical counter latch boundary and edge order remain unmeasured. Pending deadlines retain their previous period; intermediate writes may expose mixed old and new words."
+          }
+        }
+      ],
       "dram_basis": "The stock bus-drain helpers split memory at 0x80000000; the first region ends there. Memory above it (0x80000000..0x98000000) is used by a debug-gated memory test at 0x306b1d4, so installed capacity is larger and unmeasured.",
       "limits": []
     },

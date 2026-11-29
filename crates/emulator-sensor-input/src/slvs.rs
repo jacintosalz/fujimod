@@ -332,6 +332,98 @@ mod tests {
     const PERIOD: u64 = 16_667_000;
     const ACTIVE: u64 = PERIOD / 2;
     #[test]
+    fn statistics_dma_is_visible_when_receiver_irq_is_raised() {
+        use crate::input_buffer::{InputBuffer, Output, Wiring as InputWiring};
+        use crate::statistics::{Planes, Statistics};
+        use fujimod_emulator_devices::{Host, Record};
+        struct Observer {
+            host: RecordingHost,
+            snapshots: Vec<Vec<u8>>,
+        }
+        impl Host for Observer {
+            fn now(&self) -> u64 {
+                self.host.now()
+            }
+            fn schedule(&mut self, device: usize, at: u64, token: u64) {
+                self.host.schedule(device, at, token);
+            }
+            fn set_irq(&mut self, line: u32, high: bool) {
+                if line == 154 && high {
+                    self.snapshots.push(self.host.ram[..0xc00].to_vec());
+                }
+                self.host.set_irq(line, high);
+            }
+            fn raise_irq(&mut self, cpu: usize, irq: u32) -> Result<(), String> {
+                self.host.raise_irq(cpu, irq)
+            }
+            fn reset_core(&mut self, cpu: usize, asserted: bool) -> Result<(), String> {
+                self.host.reset_core(cpu, asserted)
+            }
+            fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
+                self.host.ram_read(address, out)
+            }
+            fn ram_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
+                self.host.ram_write(address, bytes)
+            }
+            fn record(&mut self, record: Record) {
+                self.host.record(record);
+            }
+        }
+        let (sensor, mut receiver, _) = rig(true);
+        // Disable unrelated RAW output so the observed span belongs to statistics alone.
+        sensor.0.lock().unwrap().image.clear();
+        let statistics = Statistics::in_memory(0x100000, 0x10000).unwrap();
+        let mut input = InputBuffer::new(
+            InputWiring {
+                base: 0x200000,
+                irq: 106,
+                status: 0x10,
+                irq_control: 8,
+                ready: 0x300,
+                max_offset: 0x300,
+                write_limit: 0x300,
+                enables: [1, 1],
+                causes: [1, 1],
+                outputs: vec![Output {
+                    enable_word: 0,
+                    bit: 1,
+                    low: 0x20,
+                    high: 0x24,
+                    high_mask: 7,
+                    columns: 16,
+                    rows: 16,
+                    planes: Planes::Ae,
+                    window: None,
+                }],
+                reset_ticks: 0,
+                period_ticks: None,
+            },
+            Some(statistics),
+        )
+        .unwrap();
+        let mut host = Observer {
+            host: RecordingHost {
+                ram_base: 0x100000,
+                ram: vec![0xa5; 0x10000],
+                ..Default::default()
+            },
+            snapshots: vec![],
+        };
+        input.write(&mut Cx::new(&mut host, 0, 0, 0), 0x200020, 4, 0x100000);
+        input.write(&mut Cx::new(&mut host, 0, 0, 0), 0x200004, 4, 0x10001);
+        receiver = receiver.with_input_buffer(input);
+        receiver.write(&mut Cx::new(&mut host, 0, 0, 0), BASE + 0x10c, 4, 2);
+        receiver.write(&mut Cx::new(&mut host, 0, 0, 0), BASE, 4, 0x11);
+        host.host.now = PERIOD;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert!(host.snapshots.is_empty());
+        host.host.now = PERIOD + ACTIVE;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(host.snapshots.len(), 1);
+        assert!(host.snapshots[0].iter().any(|byte| *byte != 0xa5));
+        assert_eq!(host.snapshots[0], host.host.ram[..0xc00]);
+    }
+    #[test]
     fn reset_pulse_stop_level_exact_phases_and_ack_do_not_depend_on_program() {
         for (cpu, pc) in [(0, 0), (3, 0x12345678)] {
             let sensor = Sensor::new(None, gates((0x51, 8)));

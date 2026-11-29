@@ -1740,6 +1740,26 @@
               "minimum": 0,
               "type": "integer"
             },
+            "frame_counter_clock_hz": {
+              "description": "Processor-side clock for the programmed two-segment frame counter, in Hz.\nOmitted retains the receiver's configured stand-in period.",
+              "format": "uint64",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "frame_counter_clock_when_register_word": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusWindowRegisterWord"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Use the counter clock only while the connected preview CSR matches this word."
+            },
             "model": {
               "const": "sensor_command",
               "type": "string"
@@ -3715,13 +3735,39 @@
               "description": "Declared basis.",
               "type": "string"
             },
+            "focus_output_enable_bits": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusOutputEnableBits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Body-declared output enables; omitted preserves the existing XP5 mapping."
+            },
             "focus_statistics": {
               "description": "Whether the +0x400 output fills statistics planes 0..3 with the four contrast filters\nover the window of words +0x7c and +0x80, rather than full-frame colour sums.",
               "type": "boolean"
             },
+            "focus_window_coordinates": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusWindowCoordinates"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Active input coordinates; omitted preserves the existing window calibration."
+            },
             "model": {
               "const": "imaging_preview",
               "type": "string"
+            },
+            "receiver_frames": {
+              "description": "Complete preview statistics from the primary receiver's frame end.\nOmitted retains the independent preview clock.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -16700,6 +16746,107 @@
         "output",
         "infinity_position",
         "steps_per_mm"
+      ],
+      "type": "object"
+    },
+    "FocusOutputEnableBits": {
+      "additionalProperties": false,
+      "description": "Bit positions in the preview input buffer's first output-enable word.\nThe AE output is independent and continues to use bit 9.",
+      "properties": {
+        "auxiliary": {
+          "description": "Level and clipping-count planes at outputs +0x418 and +0x420.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cells": {
+          "description": "Eight words per cell at output +0x410.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "filters": {
+          "description": "Four filter planes at output +0x400.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "filters",
+        "cells",
+        "auxiliary"
+      ],
+      "type": "object"
+    },
+    "FocusWindowCoordinates": {
+      "additionalProperties": false,
+      "description": "Active preview input rectangle in the units used by the focus-window registers.",
+      "properties": {
+        "extent": {
+          "description": "Extent, width then height.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "origin": {
+          "description": "Origin, x then y.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "when_register_word": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FocusWindowRegisterWord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Apply this rectangle only while the preview CSR has this programmed word."
+        }
+      },
+      "required": [
+        "origin",
+        "extent"
+      ],
+      "type": "object"
+    },
+    "FocusWindowRegisterWord": {
+      "additionalProperties": false,
+      "description": "A preview CSR word selecting a qualified input geometry.",
+      "properties": {
+        "offset": {
+          "description": "Offset in the preview controller's register window.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "description": "Programmed word selecting this geometry.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "value"
       ],
       "type": "object"
     },

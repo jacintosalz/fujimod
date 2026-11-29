@@ -64,6 +64,9 @@ pub struct InputBuffer {
     retain_window: bool,
     /// The sensor whose frames a free-running clock (`Wiring::period_ticks`) follows.
     frame_clock: Option<crate::sensor::Sensor>,
+    /// Explicit active input rectangle; not inferred from guest software.
+    focus_window_coordinates: Option<([u32; 2], [u32; 2])>,
+    focus_window_register_match: Option<(u64, u32)>,
 }
 impl InputBuffer {
     /// Let every aligned word of the 4 KiB window beyond the wired register map read back its
@@ -76,8 +79,60 @@ impl InputBuffer {
     /// ([`crate::sensor::Sensor::frame_ticks`]): each frame of statistics ends one sensor
     /// frame after the previous one, in a decoded readout as in the stand-in period.
     pub fn with_frame_clock(mut self, sensor: crate::sensor::Sensor) -> Self {
+        sensor.update_counter_input(|offset| self.state.lock().unwrap().r(offset));
         self.frame_clock = Some(sensor);
         self
+    }
+    /// Use the declared active input's coordinate system for the focus outputs.
+    pub fn with_focus_window_coordinates(
+        mut self,
+        origin: [u32; 2],
+        extent: [u32; 2],
+    ) -> Result<Self, String> {
+        if extent.contains(&0) {
+            return Err("focus-window extent must be nonzero".into());
+        }
+        self.focus_window_coordinates = Some((origin, extent));
+        Ok(self)
+    }
+    /// Scope the explicit rectangle to a declared word of this controller's own CSR state.
+    pub fn with_focus_window_register_match(
+        mut self,
+        offset: u64,
+        value: u32,
+    ) -> Result<Self, String> {
+        if self.focus_window_coordinates.is_none()
+            || offset & 3 != 0
+            || offset > self.wiring.write_limit
+        {
+            return Err(
+                "focus-window register match requires coordinates and an aligned writable CSR"
+                    .into(),
+            );
+        }
+        self.focus_window_register_match = Some((offset, value));
+        Ok(self)
+    }
+    fn focus_window(
+        &self,
+        x: u32,
+        y: u32,
+        register: impl Fn(u64) -> u32,
+    ) -> Option<crate::statistics::FocusWindow> {
+        let matches = self
+            .focus_window_register_match
+            .is_none_or(|(offset, value)| register(offset) == value);
+        match self.focus_window_coordinates {
+            Some((origin, extent)) if matches => {
+                crate::statistics::FocusWindow::from_words_in_rectangle(x, y, origin, extent)
+            }
+            _ => crate::statistics::FocusWindow::from_words(x, y),
+        }
+    }
+    fn update_counter_input(&self, state: &State) {
+        if let Some(sensor) = &self.frame_clock {
+            sensor.update_counter_input(|offset| state.r(offset));
+        }
     }
     fn retains(&self, o: u64, n: u8) -> bool {
         self.retain_window && n == 4 && o & 3 == 0 && o < 0x1000 && o > self.wiring.write_limit
@@ -109,6 +164,8 @@ impl InputBuffer {
             statistics,
             retain_window: false,
             frame_clock: None,
+            focus_window_coordinates: None,
+            focus_window_register_match: None,
         })
     }
     fn irq(&self, s: &State, cx: &mut Cx<'_>) {
@@ -142,7 +199,7 @@ impl InputBuffer {
                             output.rows,
                             output.planes,
                             output.window.and_then(|(x, y)| {
-                                crate::statistics::FocusWindow::from_words(s.r(x), s.r(y))
+                                self.focus_window(s.r(x), s.r(y), |offset| s.r(offset))
                             }),
                         )?;
                 }
@@ -204,7 +261,9 @@ impl Device for InputBuffer {
         self.advance(cx);
         let o = address.wrapping_sub(self.wiring.base);
         if self.retains(o, n) && o != self.wiring.ready {
-            self.state.lock().unwrap().regs.insert(o, value as u32);
+            let mut s = self.state.lock().unwrap();
+            s.regs.insert(o, value as u32);
+            self.update_counter_input(&s);
             return;
         }
         if n != 4 || o & 3 != 0 || o > self.wiring.max_offset {
@@ -258,6 +317,7 @@ impl Device for InputBuffer {
         } else {
             s.regs.insert(o, value);
         }
+        self.update_counter_input(&s);
         self.irq(&s, cx);
     }
     fn advance(&mut self, cx: &mut Cx<'_>) {
@@ -300,14 +360,16 @@ impl Device for InputBuffer {
     }
     fn validate_checkpoint(&self, saved: &Checkpoint) -> Result<(), String> {
         let state: State = saved.decode(self.name())?;
-        if state.deadline.is_some() && (!state.armed || self.wiring.period_ticks.is_none()) {
+        if state.deadline.is_some() != (state.armed && self.wiring.period_ticks.is_some()) {
             return Err("input-buffer clock/deadline disagree".into());
         }
         Ok(())
     }
     fn restore_checkpoint(&mut self, saved: &Checkpoint) -> Result<(), String> {
         self.validate_checkpoint(saved)?;
-        *self.state.lock().unwrap() = saved.decode(self.name())?;
+        let state = saved.decode(self.name())?;
+        self.update_counter_input(&state);
+        *self.state.lock().unwrap() = state;
         Ok(())
     }
     fn save(&self) -> Value {
@@ -316,9 +378,10 @@ impl Device for InputBuffer {
     fn restore(&mut self, value: &Value) -> Result<(), String> {
         let state: State = serde_json::from_value(value["state"].clone())
             .map_err(|e| format!("input-buffer checkpoint: {e}"))?;
-        if state.deadline.is_some() && (!state.armed || self.wiring.period_ticks.is_none()) {
+        if state.deadline.is_some() != (state.armed && self.wiring.period_ticks.is_some()) {
             return Err("input-buffer clock/deadline disagree".into());
         }
+        self.update_counter_input(&state);
         *self.state.lock().unwrap() = state;
         Ok(())
     }
@@ -328,6 +391,49 @@ impl Device for InputBuffer {
 mod tests {
     use super::*;
     use fujimod_emulator_devices::test_host::recording::RecordingHost;
+    #[test]
+    fn focus_rectangle_register_match_preserves_other_readouts_and_restore() {
+        let mut input = InputBuffer::new(
+            Wiring {
+                base: 0x200000,
+                irq: 1,
+                status: 0x20,
+                irq_control: 0x500,
+                ready: 0x504,
+                max_offset: 0x508,
+                write_limit: 0x500,
+                enables: [0x7ff, 0x3f],
+                causes: [0x7ff, 0x3f],
+                outputs: vec![],
+                reset_ticks: 0,
+                period_ticks: None,
+            },
+            None,
+        )
+        .unwrap()
+        .with_focus_window_coordinates([6, 34], [3120, 1040])
+        .unwrap()
+        .with_focus_window_register_match(0xc, 0x04340c4e)
+        .unwrap();
+        let window = |input: &InputBuffer| {
+            let state = input.state.lock().unwrap();
+            input.focus_window(0x08cb205c, 0x0300202b, |offset| state.r(offset))
+        };
+        let legacy = crate::statistics::FocusWindow::from_words(0x08cb205c, 0x0300202b);
+        let mut host = RecordingHost::default();
+        input.write(&mut Cx::new(&mut host, 0, 0, 0), 0x20000c, 4, 0x07080c4e);
+        assert_eq!(window(&input), legacy);
+        let movie = input.checkpoint().unwrap();
+        input.write(&mut Cx::new(&mut host, 0, 0, 0), 0x20000c, 4, 0x04340c4e);
+        assert!(window(&input).unwrap().y < 1.);
+        let af = input.checkpoint().unwrap();
+        input.write(&mut Cx::new(&mut host, 0, 0, 0), 0x20000c, 4, 0x07080c4e);
+        input.restore_checkpoint(&af).unwrap();
+        assert!(window(&input).unwrap().y < 1.);
+        input.restore_checkpoint(&movie).unwrap();
+        assert_eq!(window(&input), legacy);
+    }
+
     #[test]
     fn upstream_edges_dma_and_w1c_are_independent_of_program_and_early_service() {
         fn experiment(cpu: usize, pc: u64) -> Value {

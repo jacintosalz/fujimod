@@ -930,14 +930,19 @@ class BlockDeviceVariant79(TypedDict, total=False):
 class BlockDeviceVariant8(TypedDict, total=False):
     basis: Required[str]
     command_ticks: Required[int]
+    frame_counter_clock_hz: NotRequired[int | None]
+    frame_counter_clock_when_register_word: NotRequired[FocusWindowRegisterWord | None]
     model: Required[Literal["sensor_command"]]
     reset_ticks: NotRequired[int | None]
 
 
 class BlockDeviceVariant80(TypedDict, total=False):
     basis: Required[str]
+    focus_output_enable_bits: NotRequired[FocusOutputEnableBits | None]
     focus_statistics: NotRequired[bool]
+    focus_window_coordinates: NotRequired[FocusWindowCoordinates | None]
     model: Required[Literal["imaging_preview"]]
+    receiver_frames: NotRequired[bool]
 
 
 class BlockDeviceVariant81(TypedDict, total=False):
@@ -3634,6 +3639,23 @@ class FocusAxis(TypedDict, total=False):
     infinity_position: Required[int]
     output: Required[OpticalQuantity]
     steps_per_mm: Required[int]
+
+
+class FocusOutputEnableBits(TypedDict, total=False):
+    auxiliary: Required[int]
+    cells: Required[int]
+    filters: Required[int]
+
+
+class FocusWindowCoordinates(TypedDict, total=False):
+    extent: Required[list[int]]
+    origin: Required[list[int]]
+    when_register_word: NotRequired[FocusWindowRegisterWord | None]
+
+
+class FocusWindowRegisterWord(TypedDict, total=False):
+    offset: Required[int]
+    value: Required[int]
 
 
 class GeneratedSceneAsset(TypedDict, total=False):

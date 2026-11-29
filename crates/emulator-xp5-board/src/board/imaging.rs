@@ -112,6 +112,42 @@ pub fn register_all(
         }
         _ => sensor,
     };
+    // The processor-side frame-counter clock is selected by body catalog data.
+    let sensor = match sensor_window.and_then(|w| w.options.get("frame_counter_clock_hz")) {
+        None => sensor,
+        Some(value) => {
+            if sensor_window.is_some_and(|w| w.options.contains_key("frame_timing_readout")) {
+                return Err(
+                    "sensor selects both chip-readout and controller-counter clocks".into(),
+                );
+            }
+            let hz = value
+                .as_integer()
+                .and_then(|v| u64::try_from(v).ok())
+                .filter(|v| (1..=1_000_000_000).contains(v))
+                .ok_or("frame_counter_clock_hz must be a positive bounded frequency")?;
+            let condition = sensor_window
+                .unwrap()
+                .options
+                .get("frame_counter_clock_when_register_word")
+                .map(|word| -> Result<_, String> {
+                    let offset = word
+                        .get("offset")
+                        .and_then(|v| v.as_integer())
+                        .and_then(|v| u64::try_from(v).ok())
+                        .filter(|v| v & 3 == 0 && *v < 0x1000)
+                        .ok_or("invalid counter qualification offset")?;
+                    let value = word
+                        .get("value")
+                        .and_then(|v| v.as_integer())
+                        .and_then(|v| u32::try_from(v).ok())
+                        .ok_or("invalid counter qualification value")?;
+                    Ok((offset, value))
+                })
+                .transpose()?;
+            sensor.with_counter_clock(hz, condition)?
+        }
+    };
     // XT5_STILL_PATH=real: the modelled still data path (sensor RAW -> RIFP -> RESZ), see
     // fujimod_emulator_xp5_imaging::imaging::still. A host input, like XT5_SCENE.
     let still_path = fujimod_emulator_imaging::frame::still_path_real();
@@ -189,6 +225,36 @@ pub fn register_all(
             }),
         )?;
     }
+    let receiver_preview = windows
+        .iter()
+        .filter(|w| w.kind == "imaging-preview")
+        .try_fold(false, |enabled, w| -> Result<bool, String> {
+            let value = w
+                .options
+                .get("receiver_frames")
+                .map(|v| v.as_bool().ok_or("receiver_frames must be boolean"))
+                .transpose()?
+                .unwrap_or(false);
+            Ok(enabled || value)
+        })?;
+    if receiver_preview
+        && (windows
+            .iter()
+            .filter(|w| w.kind == "imaging-preview")
+            .count()
+            != 1
+            || windows
+                .iter()
+                .filter(|w| w.kind == "imaging-receiver" && w.base == 0xff940000)
+                .count()
+                != 1)
+    {
+        return Err(
+            "receiver-driven preview needs exactly one preview and primary receiver".into(),
+        );
+    }
+    let mut deferred_receivers = Vec::new();
+    let mut receiver_input = None;
     for window in windows
         .iter()
         .filter(|w| matches!(w.kind.as_str(), "imaging-receiver" | "imaging-phy"))
@@ -214,28 +280,29 @@ pub fn register_all(
                 }
                 .min(period / 2)
                 .max(1);
-                bus.register(
-                    window.base,
-                    window.size,
-                    Box::new(slvs::Receiver::new(
-                        sensor.clone(),
-                        slvs::Wiring {
-                            base: window.base,
-                            normal_irqs,
-                            error_irqs,
-                            output_channels,
-                            timing_output,
-                            control: slvs::Control {
-                                run_mask: 0x11,
-                                run_value: 0x11,
-                                reset_pulse: 0,
-                                reset_ticks: 0,
-                            },
+                let receiver = slvs::Receiver::new(
+                    sensor.clone(),
+                    slvs::Wiring {
+                        base: window.base,
+                        normal_irqs,
+                        error_irqs,
+                        output_channels,
+                        timing_output,
+                        control: slvs::Control {
+                            run_mask: 0x11,
+                            run_value: 0x11,
+                            reset_pulse: 0,
+                            reset_ticks: 0,
                         },
-                        period,
-                        active,
-                    )?),
+                    },
+                    period,
+                    active,
                 )?;
+                if receiver_preview {
+                    deferred_receivers.push((window.base, window.size, receiver));
+                } else {
+                    bus.register(window.base, window.size, Box::new(receiver))?;
+                }
             }
             _ => {
                 if window.base != 0xff944000 {
@@ -319,6 +386,17 @@ pub fn register_all(
                 .with_span(w.size)
                 .with_statistics(statistics.clone())
                 .with_frame_clock(sensor.clone());
+            let device = if receiver_preview {
+                match device {
+                    preview::Preview::Input(input) => {
+                        receiver_input = Some(input.clone());
+                        preview::Preview::Input(input)
+                    }
+                    rifp => rifp,
+                }
+            } else {
+                device
+            };
             let device = if raw_movie {
                 device.with_raw_movie()
             } else {
@@ -336,6 +414,18 @@ pub fn register_all(
             })
         };
         bus.register(w.base, w.size, device)?;
+    }
+    for (base, size, receiver) in deferred_receivers {
+        let receiver = if base == 0xff940000 {
+            receiver.with_input_buffer(
+                receiver_input
+                    .clone()
+                    .ok_or("receiver-driven statistics require a preview input")?,
+            )
+        } else {
+            receiver
+        };
+        bus.register(base, size, Box::new(receiver))?;
     }
     for w in windows.iter().filter(|w| w.kind == "imaging-buffer") {
         if w.base != buffer::BASE || w.size != 0x1000 {

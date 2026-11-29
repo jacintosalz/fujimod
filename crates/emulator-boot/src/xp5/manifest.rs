@@ -421,12 +421,11 @@ mod tests {
                 .unwrap();
             let controller = &host.options["controller"];
             assert_eq!(controller["address_high"].as_integer(), Some(address_high));
+            assert_eq!(controller["ram_bytes"].as_integer(), Some(0xf000_0000));
             let banks = controller["ram_banks"].as_array().unwrap();
-            for (bank_base, bank_size) in [
-                (0x8000_4000, 0x6fff_c000),
-                (0x1_0000_0000, 0x8000_0000),
-                (0x1_8000_4000, 0x7fff_c000),
-            ] {
+            for (bank_base, bank_size) in
+                [(0x1_0000_0000, 0x8000_0000), (0x1_8000_4000, 0x7fff_c000)]
+            {
                 assert!(
                     banks.iter().any(|bank| {
                         let bank = bank.as_array().unwrap();
@@ -436,6 +435,22 @@ mod tests {
                     "{bank_base:#x}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn xh2s_hdmi_osd_headers_are_in_dram() {
+        let state = xh2s_catalog_state();
+        for address in [0x8000_1000, 0x8000_3000] {
+            assert!(state.ram.iter().any(|region| region.dram
+                && region.base <= address
+                && address + 0x1000 <= region.base + region.size));
+            assert!(
+                state
+                    .device
+                    .iter()
+                    .all(|device| !(device.base..device.base + device.size).contains(&address))
+            );
         }
     }
 

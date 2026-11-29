@@ -243,6 +243,7 @@ impl Engine {
     }
     fn write(&mut self, offset: u64, value: u64, now: u64) -> Result<(), String> {
         match offset {
+            0 if value == u64::from(self.state.control) => return Ok(()),
             0 if value <= u16::MAX as u64 && value & 0x30 == 0 => {
                 if self.state.enable & 2 != 0
                     || !self.state.rx.is_empty()
@@ -267,6 +268,7 @@ impl Engine {
                 }
             }
             8 => self.transmit(now, value as u16)?,
+            0x10 if value <= 255 && (value as u8 & !1) == self.state.divider => return Ok(()),
             0x10 if value <= 255 => {
                 if self.state.enable & 2 != 0
                     || !self.state.rx.is_empty()

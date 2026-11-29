@@ -1,0 +1,23 @@
+# The stock setup stage copied from the original update into boot SRAM.
+# The X-H2 entry sets its core-0 stack to 0xff80c800. Zero selects the
+# serial-NOR route used by the XP5 setup start.
+pc = 0xff800000
+sp = 0xff80c800
+dat_offset = 0xa74
+length = 0x12000
+sha256 = "2cc3a2ad408f0da3662916785c76e337263a7ebb366c027bef6242952a95a115"
+source_straps = 0
+
+# The setup stage submits controller initialization at 0xfaf07680 and
+# polls 0xfaf07780 for completion. Use the completion value modeled by
+# the X-H2 5.30 SD-card hand-off for this same controller. The 5.33 stage
+# accepts result 1 at 0xfaf07784 and continues through its post-setup path.
+[[device]]
+base = 0xfaf07000
+size = 0x1000
+kind = "bringup-stub"
+[device.options]
+registers = [
+    { offset = 0x780, mode = "constant", value = 1 },
+    { offset = 0x784, mode = "constant", value = 1 },
+]

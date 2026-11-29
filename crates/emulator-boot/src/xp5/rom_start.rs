@@ -106,6 +106,12 @@ impl SetupHandoff {
                 ))
                 .map_err(|error| format!("setup-handoff.toml: {error}")),
             ),
+            "xh2-533" => Some(
+                toml::from_str(include_str!(
+                    "../../../../catalog/firmware/xh2/5.33/xp5-boot/setup-handoff.toml"
+                ))
+                .map_err(|error| format!("setup-handoff.toml: {error}")),
+            ),
             "xh2s-730" => Some(
                 toml::from_str(include_str!(
                     "../../../../catalog/firmware/xh2s/7.30/xp5-boot/setup-handoff.toml"

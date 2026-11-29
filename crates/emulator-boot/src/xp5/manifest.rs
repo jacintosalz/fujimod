@@ -379,6 +379,30 @@ mod tests {
     }
 
     #[test]
+    fn xh2_movie_setup_has_high_dram_and_keeps_the_third_drain_port() {
+        let state = BootState::for_firmware("xh2-533", None)
+            .unwrap()
+            .with_catalog_windows(
+                &fujimod_catalog_resolution::ResolvedConfiguration::bundled("xh2-533").unwrap(),
+            )
+            .unwrap();
+        let memory = state.memory().unwrap();
+        assert!(memory.in_dram(0x1_18fb_88ec, 4));
+        assert_eq!(memory.dram_end_from(0x1_0000_0000), Ok(0x1_8000_0000));
+        assert!(!memory.in_ram(0x1_8000_0000, 4));
+        assert_eq!(memory.dram_end_from(0x1_8000_4000), Ok(0x2_0000_0000));
+        let has_drain = |base| {
+            state
+                .device
+                .iter()
+                .any(|window| window.base == base && window.kind == "discarded-read")
+        };
+        assert!(!has_drain(0x8000_0000));
+        assert!(!has_drain(0x1_0000_0000));
+        assert!(has_drain(0x1_8000_0000));
+    }
+
+    #[test]
     fn xh2s_movie_start_selects_the_dial_position_and_routes_recorder_dma() {
         let windows = BootState::for_firmware("xh2s-730", None)
             .unwrap()

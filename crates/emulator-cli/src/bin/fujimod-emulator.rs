@@ -424,11 +424,11 @@ impl Actions {
     }
 
     /// Refuse the inputs a processor's runner does not schedule.
-    fn refuse(&self, generation: &str, timed_writes: bool, power: bool) -> Result<(), String> {
-        if !self.positions.is_empty() {
+    fn refuse(&self, generation: &str, xp5: bool, power: bool) -> Result<(), String> {
+        if !xp5 && !self.positions.is_empty() {
             return Err(format!("set actions need an XP5 run, not {generation}"));
         }
-        if self.hdmi_at_ms.is_some() {
+        if !xp5 && self.hdmi_at_ms.is_some() {
             return Err(format!(
                 "hdmi actions need an XP5 HDMI transmitter, not {generation}"
             ));
@@ -438,7 +438,7 @@ impl Actions {
                 "power_input actions need an XP4 run, not {generation}"
             ));
         }
-        if !timed_writes
+        if !xp5
             && (self.gpio.iter().any(|gpio| gpio.0 != 0)
                 || self.pokes.iter().any(|poke| poke.0 != 0))
         {
@@ -1426,6 +1426,12 @@ mod tests {
         assert_eq!(actions.pokes, [(10, 4096, 7)]);
         assert_eq!(actions.power, ["22300:0=33920"]);
         assert_eq!(actions.hdmi_at_ms, Some(500));
+        let xp5_actions = Actions {
+            positions: vec!["iso=A@3000".into()],
+            hdmi_at_ms: Some(500),
+            ..Default::default()
+        };
+        assert!(xp5_actions.refuse("XP5", true, false).is_ok());
         let edges =
             boot::host::parse_keys(actions.keys().as_deref(), actions.taps().as_deref()).unwrap();
         assert_eq!(edges.len(), 6);

@@ -83,12 +83,8 @@ impl PictureWords {
         if self.control != 0 {
             return Err("undecoded control bits");
         }
-        // Packed 4:2:2 reads one plane. Playback (playcont 0x56e5d20 ->
-        // 0x56e5d84) programs the packed buffer as both planes; live view
-        // programs zero. Any other second plane is not a packed layer.
-        if self.chroma != 0 && self.chroma != self.address {
-            return Err("second plane differs from the packed 4:2:2 plane");
-        }
+        // The packed format reads only the first plane. A descriptor can
+        // retain a distinct second address while publishing packed pixels.
         Ok(PixelOrder::YyCbCr)
     }
 }
@@ -490,6 +486,34 @@ mod tests {
     }
 
     #[test]
+    fn packed_picture_uses_only_the_first_address() {
+        let mut group = playback_preview();
+        group.address = 0x1000;
+        group.chroma = 0x2000;
+        group.source = (2, 1);
+        group.stride = 4;
+        group.work = (0, 0, 2, 1);
+        group.ratio = (0x1000, 0x1000);
+
+        for bank in 0..2 {
+            let planes = decode(bank, &regs_with(bank, 2, &group)).unwrap();
+            let mut rgba = [0; 2 * 4];
+            fujimod_framebuffer::raster::composite(
+                |address, len| {
+                    assert_eq!((address, len), (0x1000, 4));
+                    Ok(vec![16, 235, 128, 128])
+                },
+                planes[0],
+                2,
+                1,
+                &mut rgba,
+            )
+            .unwrap();
+            assert_eq!(rgba, [0, 0, 0, 255, 255, 255, 255, 255]);
+        }
+    }
+
+    #[test]
     fn playback_preview_scales_to_the_panel() {
         let regs = regs_with(0, 1, &playback_preview());
         let planes = decode(0, &regs).unwrap();
@@ -552,7 +576,6 @@ mod tests {
             (1, 0, "separate chroma plane"),
             (2, 0, "descriptor format"),
             (1 << 16, 0, "undecoded control bits"),
-            (0, 0x1000_0000, "second plane differs"),
         ] {
             let mut g = playback_preview();
             g.control = control;

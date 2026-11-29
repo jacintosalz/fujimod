@@ -1,4 +1,4 @@
-//! XP5 display DMA geometry. Emulator encoding is explicit and never inferred on hardware.
+//! XP5 display DMA geometry, including native format-0 and emulator converter output.
 pub mod emulator_codec;
 use fujimod_framebuffer::raster::{PixelOrder, Plane};
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -303,21 +303,38 @@ impl Decoder<'_> {
                 if ctrl & 1 == 0 {
                     return Err("OSD private plane requires converter control bit0".into());
                 }
-                let publication = emulator_codec::decode(&header)?;
-                if publication.primary != address {
-                    // Register writes may select the new primary before its
-                    // secondary. A valid publication for the previous pair
-                    // does not publish pixels for this pair.
-                    messages.push(format!("display bank{} unpublished OSD pair primary={address:#x} secondary={secondary:#x} published_primary={:#x}",self.bank,publication.primary));
-                    continue;
-                }
-                let h = publication.geometry;
+                let (order, stride, backing_width, backing_height) = if ctrl == 1
+                    && !emulator_codec::has_magic(&header)
+                {
+                    (
+                        PixelOrder::BgraRuns {
+                            lengths_address: secondary,
+                            width: sx,
+                        },
+                        self.r(a + 0x14) & 0xfffff,
+                        sx,
+                        sy,
+                    )
+                } else {
+                    let publication = emulator_codec::decode(&header)?;
+                    if publication.primary != address {
+                        // A register update can select a new primary before its secondary.
+                        messages.push(format!("display bank{} unpublished OSD pair primary={address:#x} secondary={secondary:#x} published_primary={:#x}",self.bank,publication.primary));
+                        continue;
+                    }
+                    let h = publication.geometry;
+                    (PixelOrder::Bgra, h.stride, h.width, h.height)
+                };
                 // A descriptor publishes its dimensions at+18,
                 // Q12 sampling ratios at+24. Work dimensions can
                 // crop the padded pixmap (LCD900 versus source912).
                 let (source_width, source_height) = (sx, sy);
                 let (qx, qy) = (sw, sh);
-                if qx == 0 || qy == 0 || source_width > h.width || source_height > h.height {
+                if qx == 0
+                    || qy == 0
+                    || source_width > backing_width
+                    || source_height > backing_height
+                {
                     return Err("OSD source dimensions/sampling ratios invalid".into());
                 }
                 // Match the picture-plane origin model: crop uses half-pixels,
@@ -347,10 +364,10 @@ impl Decoder<'_> {
                 sw = ((ww - 1) * qx / 4096) + 1;
                 sh = ((wh - 1) * qy / 4096) + 1;
                 sampling = Some([qx, qy]);
-                if sx + sw > h.width || sy + sh > h.height {
+                if sx + sw > backing_width || sy + sh > backing_height {
                     return Err("OSD source rectangle exceeds converted pixmap".into());
                 }
-                (PixelOrder::Bgra, h.stride)
+                (order, stride)
             };
             planes.push(Plane {
                 address,
@@ -374,6 +391,69 @@ impl Decoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn converted_bgra_rows_follow_the_programmed_pitch() {
+        use fujimod_framebuffer::raster::composite;
+
+        const PRIMARY: usize = 0x1000;
+        const SECONDARY: usize = 0x9000;
+        let mut ram = vec![0; SECONDARY + 32];
+        let opaque_red = [0, 0, 255, 255, 7];
+        let half_green = [0, 255, 0, 128, 7];
+        let transparent_blue = [255, 0, 0, 0, 7];
+        ram[PRIMARY..PRIMARY + 5].copy_from_slice(&opaque_red);
+        ram[PRIMARY + 16..PRIMARY + 21].copy_from_slice(&half_green);
+        ram[PRIMARY + 32..PRIMARY + 37].copy_from_slice(&transparent_blue);
+        ram[SECONDARY..SECONDARY + 4].copy_from_slice(&[5, 0, 5, 0]);
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        regs[8 / 4] = 1 << 20;
+        let osd = 0x50 / 4;
+        regs[osd + 1] = PRIMARY as u32;
+        regs[osd + 3] = SECONDARY as u32;
+        regs[osd + 4] = 1;
+        regs[osd + 6] = 8 | 2 << 16;
+        regs[osd + 8] = 4 | 4 << 16;
+        regs[osd + 9] = 8192 | 2048 << 16;
+
+        for (pitch, expected) in [(16, [5, 133, 5, 255]), (32, [10, 10, 10, 255])] {
+            regs[osd + 5] = pitch;
+            let decoder = Decoder {
+                bank: 0,
+                regs: &regs,
+                formats: [Encoding::EmulatorConverted; 4],
+            };
+            let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
+            let (planes, messages) = decoder.planes(read).unwrap();
+            let mut image = [10; 4 * 4 * 4];
+            composite(read, planes[0], 4, 4, &mut image).unwrap();
+            assert!(messages.is_empty());
+            assert_eq!(&image[..32], &[255, 0, 0, 255].repeat(8));
+            assert_eq!(&image[32..], &expected.repeat(8));
+        }
+
+        for (length, count, error) in [
+            (35, 7, "invalid OSD run row length"),
+            (5, 6, "OSD run row does not fill source width"),
+            (5, 8, "OSD run row exceeds source width"),
+        ] {
+            ram[SECONDARY] = length;
+            ram[PRIMARY + 4] = count;
+            let decoder = Decoder {
+                bank: 0,
+                regs: &regs,
+                formats: [Encoding::EmulatorConverted; 4],
+            };
+            let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
+            let (planes, _) = decoder.planes(read).unwrap();
+            let mut image = [10; 64];
+            assert_eq!(
+                composite(read, planes[0], 4, 4, &mut image).unwrap_err(),
+                error
+            );
+            assert_eq!(image, [10; 64]);
+        }
+    }
     #[test]
     fn physical_decoder_never_accepts_the_emulator_header() {
         let mut regs = vec![0; REGISTER_BYTES / 4];

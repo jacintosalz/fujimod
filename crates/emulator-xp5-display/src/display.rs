@@ -684,6 +684,75 @@ mod tests {
         }
         (d, h)
     }
+
+    #[test]
+    fn hdmi_scans_the_same_encoded_pair_at_two_pitches_and_returns_to_clean() {
+        const WIDTH: usize = 1920;
+        const ROWS: usize = 5;
+        const TABLE: usize = 48 * 1024;
+        let clocks = Clocks::new();
+        clocks.0.lock().unwrap().plls[2].n = 1;
+        clocks.0.lock().unwrap().plls[3].n = 1;
+        let mut d = Display::new(
+            0xff990000,
+            clocks,
+            Config {
+                period_ns: Some(30_000_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut h = OutputHost {
+            ram: vec![0; TABLE + 4096],
+            ..Default::default()
+        };
+        let base = d.base();
+        for (offset, word) in [
+            (0x14, WIDTH * 2),
+            (0x20, ROWS * 2),
+            (0x50, 1),
+            (0x58, 1),
+            (0x5c, TABLE),
+            (0x60, 1),
+            (0x68, WIDTH | ROWS << 16),
+            (0x70, WIDTH * 2 | (ROWS * 2) << 16),
+            (0x74, 2048 | 2048 << 16),
+        ] {
+            write(&mut d, &mut h, base + offset, word as u64);
+        }
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        for (pitch, bgra) in [(7680, [200, 0, 200, 255]), (1024, [220, 30, 20, 255])] {
+            for y in 0..ROWS {
+                let pixel = if y == 0 { [220, 220, 220, 255] } else { bgra };
+                for (i, x) in (0..WIDTH).step_by(256).enumerate() {
+                    let index = y * pitch + i * 5;
+                    h.ram[index..index + 4].copy_from_slice(&pixel);
+                    h.ram[index + 4] = ((WIDTH - x).min(256) - 1) as u8;
+                }
+                h.ram[TABLE + y * 2] = (WIDTH.div_ceil(256) * 5) as u8;
+            }
+        }
+        let unchanged = h.ram.clone();
+        write(&mut d, &mut h, base + 8, 1 << 20);
+        for (pitch, expected) in [(7680, [200, 0, 200, 255]), (1024, [20, 30, 220, 255])] {
+            write(&mut d, &mut h, base + 0x64, pitch);
+            d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+            let frame = h.frames.last().unwrap();
+            assert_eq!((frame.output, frame.width, frame.height), (0, 3840, 10));
+            let split = WIDTH * 2 * 4 * 2;
+            assert_eq!(frame.rgba[..split], [220, 220, 220, 255].repeat(split / 4));
+            assert_eq!(
+                frame.rgba[split..],
+                expected.repeat((frame.rgba.len() - split) / 4)
+            );
+        }
+        write(&mut d, &mut h, base + 8, 0);
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        assert_eq!(h.frames.len(), 4);
+        assert_eq!(h.frames[0].rgba, h.frames[3].rgba);
+        assert_eq!(h.ram, unchanged);
+    }
+
     #[test]
     fn programmed_panel_timings_and_pll_cadence() {
         let clocks = Clocks::new();

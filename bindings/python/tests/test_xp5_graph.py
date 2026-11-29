@@ -1,6 +1,8 @@
 """XP5 construction and physical inputs through the ordinary native board owner."""
 
+import json
 import struct
+from dataclasses import replace
 
 import pytest
 from fujimod import _native
@@ -95,6 +97,33 @@ def test_xp5_definition_executes_at_el3_and_drives_physical_inputs() -> None:
             session.xp5_gpio_input(20, 0, True)
         with pytest.raises(TypeError):
             session.xp5_gpio_input(True, 0, True)
+
+
+def test_xp5_hdmi_cable_changes_the_declared_sink_connection() -> None:
+    definition, assets = scenario()
+    hdmi = dict(
+        kind="hdmi-transmitter",
+        base=0x10000000,
+        size=0x8000,
+        options=dict(
+            interrupt=40,
+            hot_plug_base=0x10010000,
+            hot_plug_size=4,
+            connected_level=1,
+            sink_connected=False,
+        ),
+    )
+    windows = definition.devices["windows"]
+    assert isinstance(windows, list)
+    devices = {**definition.devices, "windows": [*windows, hdmi]}
+    with make_board(replace(definition, devices=devices), assets) as board:
+        session = board.session
+        for connected in (True, False):
+            session.xp5_hdmi_cable(connected)
+            board.run(4)
+            assert board.failure is None
+            (transmitter,) = json.loads(board.native.device_states("hdmi-transmitter"))
+            assert transmitter["connected"] is connected
 
 
 ADC = 0xFF906000

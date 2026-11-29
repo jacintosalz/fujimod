@@ -8,6 +8,12 @@ length = 0x12000
 sha256 = "2cc3a2ad408f0da3662916785c76e337263a7ebb366c027bef6242952a95a115"
 source_straps = 0
 
+# The loader waits for bit 15 of register 0 before reading the wake cause
+# from register 0x10. Use the existing X-H2 5.30 card-start inputs.
+[power_controller_registers]
+"0" = 0x8202
+"10" = 0x0002
+
 # The setup stage submits controller initialization at 0xfaf07680 and
 # polls 0xfaf07780 for completion. Use the completion value modeled by
 # the X-H2 5.30 SD-card hand-off for this same controller. The 5.33 stage

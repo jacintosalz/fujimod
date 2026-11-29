@@ -540,9 +540,8 @@ fn rom_boot_state(state: &BootState, rom: &RomStart) -> Result<BootState, String
             Some(handoff.slot)
         }
         Entry::SetupHandoff(_) => {
-            // The setup start runs from internal flash: no SD host options, no card, and the
-            // power controller's registers are the camera's own.
-            fragment.power_controller_registers.clear();
+            // Setup runs from internal flash with the body's own power-controller inputs.
+            fragment.power_controller_registers = rom.reset_registers.clone().unwrap_or_default();
             fragment.window_options.clear();
             None
         }

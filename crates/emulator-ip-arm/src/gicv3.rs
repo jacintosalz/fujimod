@@ -958,6 +958,14 @@ impl fujimod_emulator_devices::gic::InterruptController for Gic {
     fn set_spi(&mut self, id: usize, high: bool) -> Result<(), String> {
         Gic::set_spi(self, id, high)
     }
+    fn pulse_spi(&mut self, id: usize) -> Result<(), String> {
+        if !(32..self.state.shared.len()).contains(&id) {
+            return Err("GICv3 SPI out of range".into());
+        }
+        self.state.shared[id].latched = true;
+        self.refresh();
+        Ok(())
+    }
     fn set_ppi(&mut self, core: usize, id: usize, high: bool) -> Result<(), String> {
         Gic::set_ppi(self, core, id, high)
     }
@@ -1259,6 +1267,20 @@ mod tests {
         g.system(0, 0xc661, Some(32)).unwrap();
         assert_eq!(g.pins(0).unwrap(), (false, false));
     }
+    #[test]
+    fn a_discrete_spi_request_pends_once_even_in_level_mode() {
+        use fujimod_emulator_devices::gic::InterruptController;
+
+        let mut g = enabled(vec![0]);
+        spi(&mut g, 32, true, 0x40, 0);
+        assert_eq!(g.distributor(0xc08, 4, None).unwrap(), 0);
+        g.pulse_spi(32).unwrap();
+        assert!(!g.state.shared[32].level);
+        assert_eq!(g.system(0, 0xc660, None).unwrap(), 32);
+        g.system(0, 0xc661, Some(32)).unwrap();
+        assert_eq!(g.system(0, 0xc660, None).unwrap(), 1023);
+    }
+
     #[test]
     fn snapshots_preserve_active_and_pending_state_without_guest_acknowledgment() {
         let mut g = enabled(vec![0, 1]);

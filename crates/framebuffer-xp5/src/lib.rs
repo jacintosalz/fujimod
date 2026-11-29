@@ -300,7 +300,7 @@ impl Decoder<'_> {
             let xy = |v: u32, mask: u32| (v & mask, (v >> 16) & mask);
             let (mut sx, mut sy) = xy(self.r(a + 0x18), 0x3fff);
             let (wx, wy) = xy(self.r(a + 0x1c), 0x1fff);
-            let (ww, wh) = xy(self.r(a + 0x20), 0x1fff);
+            let (mut ww, mut wh) = xy(self.r(a + 0x20), 0x1fff);
             let (mut sw, mut sh) = xy(self.r(a + 0x24), 0x7fff);
             if ww == 0 || wh == 0 {
                 continue;
@@ -343,8 +343,30 @@ impl Decoder<'_> {
                 if qx == 0 || qy == 0 || source_width > h.width || source_height > h.height {
                     return Err("OSD source dimensions/sampling ratios invalid".into());
                 }
-                sx = 0;
-                sy = 0;
+                // Match the picture-plane origin model: crop uses half-pixels,
+                // while phase is a Q12 start offset. These units are inferred;
+                // fractional phase needs a compositor that carries the fraction.
+                let (crop_x, crop_y) = xy(self.r(a + 0x28), 0x7fff);
+                let (phase_x, phase_y) = xy(self.r(a + 0x2c), 0x7fff);
+                if (self.r(a + 0x28) | self.r(a + 0x2c)) & 0x80008000 != 0
+                    || (crop_x | crop_y) & 1 != 0
+                {
+                    return Err("OSD crop/phase control bits or half-pixel crop unresolved".into());
+                }
+                sx = crop_x / 2 + phase_x / 4096;
+                sy = crop_y / 2 + phase_y / 4096;
+                if (phase_x | phase_y) & 0xfff != 0 {
+                    return Err("OSD fractional start phase is unresolved".into());
+                }
+                if sx >= source_width || sy >= source_height {
+                    return Err("OSD crop origin exceeds source dimensions".into());
+                }
+                // A mirrored plane may extend past the output and the end of
+                // its source. Clip its work rectangle to the backed pixmap.
+                if sx != 0 || sy != 0 {
+                    ww = ww.min(((source_width - sx) * 4096 - 1) / qx + 1);
+                    wh = wh.min(((source_height - sy) * 4096 - 1) / qy + 1);
+                }
                 sw = ((ww - 1) * qx / 4096) + 1;
                 sh = ((wh - 1) * qy / 4096) + 1;
                 sampling = Some([qx, qy]);
@@ -446,6 +468,109 @@ mod tests {
             .planes(|_, _| panic!("Unresolved encoding must fail before any memory read"))
             .unwrap_err();
         assert!(error.contains("native converted plane encoding is unresolved"));
+    }
+
+    #[test]
+    fn converted_osd_crop_and_phase_move_the_sampled_pixels() {
+        let pixels: Vec<u8> = (0..24).flat_map(|i| [i, 0, 0, 255]).collect();
+        let header = emulator_codec::encode(0x1000, 4, 6, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        let a = 0x50 / 4;
+        regs[2] = 1 << 20;
+        regs[a + 1] = 0x1000;
+        regs[a + 3] = 0x2000;
+        regs[a + 4] = 1;
+        regs[a + 6] = 6 << 16 | 4;
+        regs[a + 8] = 6 << 16 | 4;
+        regs[a + 9] = 0x10001000;
+        let render = |regs: &[u32]| {
+            let plane = Decoder {
+                bank: 0,
+                regs,
+                formats: [Encoding::EmulatorConverted; 4],
+            }
+            .planes(|address, _| {
+                assert_eq!(address, 0x2000);
+                Ok(header.to_vec())
+            })
+            .unwrap()
+            .0[0];
+            let mut out = vec![0; 4 * 6 * 4];
+            fujimod_framebuffer::raster::composite(
+                |address, len| {
+                    let start = (address - 0x1000) as usize;
+                    Ok(pixels[start..start + len].to_vec())
+                },
+                plane,
+                4,
+                6,
+                &mut out,
+            )
+            .unwrap();
+            out
+        };
+        let original = render(&regs);
+        assert_eq!(original[2], 0);
+        assert_eq!(original[4 * 4 * 5 + 2], 20);
+        // One row of crop plus one row of phase; the remaining work is clipped.
+        regs[a + 10] = 2 << 16;
+        regs[a + 11] = 0x1000 << 16;
+        let shifted = render(&regs);
+        assert_eq!(shifted[2], 8);
+        assert_eq!(shifted[4 * 4 * 3 + 2], 20);
+        assert_eq!(shifted[4 * 4 * 4 + 2], 0);
+        regs[a + 10] = 0;
+        regs[a + 11] = 0;
+        assert_eq!(render(&regs), original);
+        regs[a + 11] = 1;
+        let error = Decoder {
+            bank: 0,
+            regs: &regs,
+            formats: [Encoding::EmulatorConverted; 4],
+        }
+        .planes(|_, _| Ok(header.to_vec()))
+        .unwrap_err();
+        assert!(error.contains("fractional start phase"));
+    }
+
+    #[test]
+    fn mirror_crop_starts_at_row_47_and_reaches_row_552() {
+        let pixels: Vec<u8> = (0..600u32)
+            .flat_map(|y| [[y as u8, (y >> 8) as u8, 0, 255]; 4].concat())
+            .collect();
+        let header = emulator_codec::encode(0x1000, 4, 600, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        let a = 0x50 / 4;
+        regs[2] = 1 << 20;
+        regs[a + 1] = 0x1000;
+        regs[a + 3] = 0x2000;
+        regs[a + 4] = 1;
+        regs[a + 6] = 600 << 16 | 4;
+        regs[a + 8] = 1280 << 16 | 4;
+        regs[a + 9] = 0x077f1000;
+        regs[a + 10] = 94 << 16;
+        let plane = Decoder {
+            bank: 0,
+            regs: &regs,
+            formats: [Encoding::EmulatorConverted; 4],
+        }
+        .planes(|_, _| Ok(header.to_vec()))
+        .unwrap()
+        .0[0];
+        let mut out = vec![0; 4 * 1080 * 4];
+        fujimod_framebuffer::raster::composite(
+            |address, len| {
+                let start = (address - 0x1000) as usize;
+                Ok(pixels[start..start + len].to_vec())
+            },
+            plane,
+            4,
+            1080,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(&out[..4], &[0, 0, 47, 255]);
+        assert_eq!(&out[1079 * 16..1079 * 16 + 4], &[0, 2, 40, 255]);
     }
 
     /// Picture group words as the stock commit writes them for a packed

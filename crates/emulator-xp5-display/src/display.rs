@@ -461,6 +461,9 @@ impl Device for Display {
         self.validate_checkpoint(saved)?;
         self.state = saved.decode(self.name())?;
         self.publish_fast_view();
+        self.needs_publication = true;
+        self.blank = None;
+        self.input = None;
         Ok(())
     }
     fn fingerprint(&self) -> Result<Value, String> {
@@ -1005,6 +1008,56 @@ mod tests {
         h.ram[108] = 1;
         assert!(d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).is_err());
         assert_eq!(h.frames.len(), 2);
+    }
+    #[test]
+    fn converted_osd_crop_survives_checkpoint_restore() {
+        let mut d = Display::new(
+            0xff9a0000,
+            Clocks::new(),
+            Config {
+                period_ns: Some(30_000_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut h = OutputHost {
+            ram: vec![0; 256],
+            ..Default::default()
+        };
+        let base = d.base();
+        let a = 0x58;
+        h.ram[128..144].copy_from_slice(&[0, 0, 255, 255, 0, 255, 0, 255].repeat(2));
+        let header = fujimod_framebuffer_xp5::emulator_codec::encode(
+            (1 << 32) + 128,
+            2,
+            2,
+            &h.ram[128..144],
+        )
+        .unwrap();
+        h.ram[80..112].copy_from_slice(&header);
+        for (o, v) in [
+            (8, 1 << 20),
+            (a, 1),
+            (a + 4, 128),
+            (a + 8, 1),
+            (a + 12, 80),
+            (a + 0x10, 1),
+            (a + 0x18, 0x20002),
+            (a + 0x20, 0x20002),
+            (a + 0x24, 0x10001000),
+            (a + 0x28, 2),
+        ] {
+            write(&mut d, &mut h, base + o, v);
+        }
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        let expected = h.frames.last().unwrap().rgba.clone();
+        assert_eq!(&expected[..4], &[0, 255, 0, 255]);
+        let saved = d.checkpoint().unwrap();
+        write(&mut d, &mut h, base + a + 0x28, 0);
+        d.restore_checkpoint(&saved).unwrap();
+        h.frames.clear();
+        d.scanout(&mut Cx::new(&mut h, 0, 0, 0)).unwrap();
+        assert_eq!(h.frames.last().unwrap().rgba, expected);
     }
     #[test]
     fn late_service_preserves_phase_deadlines_and_image_sequence() {

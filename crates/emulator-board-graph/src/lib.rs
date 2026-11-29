@@ -964,9 +964,28 @@ mod tests {
             numerator: 24,
             denominator: 1,
         };
-        for (body, firmware, drain, limit) in [
-            ("x100vi", "x100vi-131", 0x6800_0000u64, 0x6800_0000u64),
-            ("xt5", "xt5-431", 0x6000_0000, 0x6000_0000),
+        for (body, firmware, limit, drains, absent) in [
+            (
+                "x100vi",
+                "x100vi-131",
+                0x6800_0000,
+                &[0x6800_0000][..],
+                0x6000_0000,
+            ),
+            (
+                "xt5",
+                "xt5-431",
+                0x6000_0000,
+                &[0x6000_0000][..],
+                0x6800_0000,
+            ),
+            (
+                "xh2",
+                "xh2-533",
+                0x8000_0000,
+                &[0x8000_0000, 0x1_0000_0000, 0x1_8000_0000][..],
+                0x6800_0000,
+            ),
         ] {
             let selection = fujimod_catalog::ReferenceCatalog::bundled()
                 .unwrap()
@@ -992,11 +1011,6 @@ mod tests {
                 &starts,
             )
             .unwrap();
-            let other = if drain == 0x6800_0000 {
-                0x6000_0000
-            } else {
-                0x6800_0000
-            };
             let cores = |address: u64| {
                 graph
                     .peripherals
@@ -1004,8 +1018,10 @@ mod tests {
                     .filter(|p| (p.physical..p.physical + p.size as u64).contains(&address))
                     .count()
             };
-            assert_eq!(cores(drain), 4, "{body}");
-            assert_eq!(cores(other), 0, "{body}");
+            for &drain in drains {
+                assert_eq!(cores(drain), 4, "{body} at {drain:#x}");
+            }
+            assert_eq!(cores(absent), 0, "{body} at {absent:#x}");
         }
     }
 

@@ -364,7 +364,32 @@ impl Loaded {
         })
     }
 
-    /// Before the run: the reservations must be free, then the payload goes in and the words wait.
+    /// Check overlaps with known startup images and protected sites before guest execution.
+    pub(crate) fn validate_placement(
+        &self,
+        excluded: &[(u64, u64)],
+        protected: &[u64],
+    ) -> Result<(), String> {
+        for &(base, size) in &self.reservations {
+            let region = (base, size as u64);
+            if excluded.iter().any(|other| overlaps(region, *other)) {
+                return Err(format!(
+                    "mod reservation {base:#x}+{size:#x} intersects startup memory"
+                ));
+            }
+        }
+        for word in &self.words {
+            if protected.contains(&word.address) {
+                return Err(format!(
+                    "mod site {:#x} is a discovery callee stub",
+                    word.address
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Before placement: the reservations must be free, then the payload goes in and the words wait.
     pub fn place(
         &mut self,
         machine: &dyn Machine,
@@ -374,23 +399,10 @@ impl Loaded {
         if self.placed {
             return Err("mod is already placed".into());
         }
+        self.validate_placement(excluded, protected)?;
         for &(base, size) in &self.reservations {
-            let region = (base, size as u64);
-            if excluded.iter().any(|other| overlaps(region, *other)) {
-                return Err(format!(
-                    "mod reservation {base:#x}+{size:#x} intersects startup memory"
-                ));
-            }
             if !is_zero(machine, base, size)? {
                 return Err(format!("mod reservation {base:#x}+{size:#x} is occupied"));
-            }
-        }
-        for word in &self.words {
-            if protected.contains(&word.address) {
-                return Err(format!(
-                    "mod site {:#x} is a discovery callee stub",
-                    word.address
-                ));
             }
         }
         for (address, bytes) in &self.payloads {
@@ -800,6 +812,30 @@ mod tests {
         assert_eq!(machine.get(SECOND, 4), OLD.to_le_bytes());
         assert!(!m.attached());
         assert_eq!(m.report(&machine)["attached"], false);
+    }
+
+    #[test]
+    fn setup_can_clear_its_arena_before_the_mod_is_placed() {
+        let mut pending = loaded();
+        let machine = Mock::default();
+        let base = 0x20_0000;
+        assert!(pending.validate_placement(&[(base, 4)], &[]).is_err());
+        assert!(pending.validate_placement(&[], &[SECOND]).is_err());
+        pending.validate_placement(&[], &[]).unwrap();
+        for site in [SITE, SECOND] {
+            machine.set(site, &OLD.to_le_bytes());
+        }
+        machine.set(base, &[0xff, 0xff, 0xff, 0xff]);
+        pending.advance(&machine, 1, &[]).unwrap();
+        assert_eq!(pending.report(&machine)["placed"], false);
+        assert_eq!(machine.get(base, 4), [0xff; 4]);
+        assert_eq!(machine.get(SITE, 4), OLD.to_le_bytes());
+        machine.set(base, &[0; 4]);
+        machine.set(READY, &1u32.to_le_bytes());
+        pending.advance(&machine, 2, &[]).unwrap();
+        assert_eq!(machine.get(base, 4), payload()[..4]);
+        assert_eq!(machine.get(SITE, 4), NEW.to_le_bytes());
+        assert!(pending.attached());
     }
 
     #[test]

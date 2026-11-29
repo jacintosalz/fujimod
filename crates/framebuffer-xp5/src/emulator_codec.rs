@@ -4,6 +4,10 @@
 //! Display allocation and consumer behavior.
 const MAGIC: &[u8; 8] = b"X6OSD\0\x01\0";
 pub const HEADER_BYTES: usize = 32;
+
+pub(crate) fn has_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Header {
     pub width: u32,
@@ -52,7 +56,7 @@ pub struct Publication {
     pub geometry: Header,
 }
 pub fn decode(bytes: &[u8]) -> Result<Publication, String> {
-    if bytes.len() != HEADER_BYTES || &bytes[..8] != MAGIC {
+    if bytes.len() != HEADER_BYTES || !has_magic(bytes) {
         return Err("OSD secondary plane has no private codec header".into());
     }
     let h = Header::new(

@@ -629,12 +629,30 @@ pub fn windows_from_blocks(
             return Err(format!("XP5 processor emulation names unknown block {id}"));
         }
     }
-    let display_mix = selection
+    let body_board = selection
         .body
         .hardware
         .as_ref()
-        .and_then(|hardware| hardware.board.as_ref())
-        .map(|board| &board.display_mix);
+        .and_then(|hardware| hardware.board.as_ref());
+    let display_mix = body_board.map(|board| &board.display_mix);
+    let clock_gates = body_board.map(|board| &board.peripheral_clock_gates);
+    for (id, gate) in clock_gates.into_iter().flatten() {
+        use fujimod_catalog::profiles::PeripheralClockStart;
+        if !selection.soc.blocks.iter().any(|block| {
+            &block.id == id
+                && matches!(
+                    (gate.start, &block.device),
+                    (
+                        PeripheralClockStart::HdmiSink,
+                        Some(BlockDevice::HdmiTransmitter { .. })
+                    )
+                )
+        }) {
+            return Err(format!(
+                "XP5 clock gate {id} has no matching hardware input"
+            ));
+        }
+    }
     for id in display_mix.into_iter().flat_map(|mix| mix.keys()) {
         if !selection.soc.blocks.iter().any(|block| {
             &block.id == id && matches!(block.device, Some(BlockDevice::Display { .. }))
@@ -666,6 +684,10 @@ pub fn windows_from_blocks(
             if let Some(order) = display_mix.and_then(|mix| mix.get(&block.id)) {
                 let order = toml::Value::try_from(order).map_err(|e| e.to_string())?;
                 options.insert("mix_order".into(), order);
+            }
+            if let Some(gate) = clock_gates.and_then(|gates| gates.get(&block.id)) {
+                options.insert("clock_block".into(), toml::Value::String(block.id.clone()));
+                options.insert("clock_stall".into(), toml::Value::Boolean(gate.stall));
             }
             // X-H2S still playback uses the memory-to-memory scaler path.
             if selection.body.id == "xh2s" && matches!(kind, "imaging-resz" | "imaging-rzl2") {

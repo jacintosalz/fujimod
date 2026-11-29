@@ -932,6 +932,25 @@ pub enum DisplayMixOrder {
     CurveBeforeMatrix,
 }
 
+/// Hardware event that clocks a peripheral's register window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum PeripheralClockStart {
+    /// First connection of the HDMI sink, through the transmitter input.
+    HdmiSink,
+}
+
+/// Opt-in response to accesses before a peripheral's hardware clock starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PeripheralClockGate {
+    pub start: PeripheralClockStart,
+    /// Stop guest execution on the access. Otherwise reads return zero and writes are discarded.
+    pub stall: bool,
+}
+
 /// A body's board: the one complete description of the hardware it models.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -940,6 +959,9 @@ pub struct BodyBoard {
     /// Body-specific device replacements on processor blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub block_overrides: Vec<BlockOverride>,
+    /// MMIO windows that start unclocked, by SoC block ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub peripheral_clock_gates: BTreeMap<String, PeripheralClockGate>,
     /// Opt-in order of RGB MIX stages per XP5 display block.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub display_mix: BTreeMap<String, DisplayMixOrder>,

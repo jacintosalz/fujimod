@@ -6,6 +6,12 @@
   "dram_bytes": 2147483648,
   "hardware": {
     "board": {
+      "peripheral_clock_gates": {
+        "hdmi-transmitter": {
+          "start": "hdmi-sink",
+          "stall": true
+        }
+      },
       "display_mix": {
         "display0": "matrix-before-curve",
         "display1": "matrix-before-curve"

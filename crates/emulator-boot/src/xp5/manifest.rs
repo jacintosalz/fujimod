@@ -421,12 +421,12 @@ mod tests {
                 .unwrap();
             let controller = &host.options["controller"];
             assert_eq!(controller["address_high"].as_integer(), Some(address_high));
+            // The detector bank touches the low bank, so SD DMA sees one continuous span.
+            assert_eq!(controller["ram_bytes"].as_integer(), Some(0xf000_0000));
             let banks = controller["ram_banks"].as_array().unwrap();
-            for (bank_base, bank_size) in [
-                (0x8000_4000, 0x6fff_c000),
-                (0x1_0000_0000, 0x8000_0000),
-                (0x1_8000_4000, 0x7fff_c000),
-            ] {
+            for (bank_base, bank_size) in
+                [(0x1_0000_0000, 0x8000_0000), (0x1_8000_4000, 0x7fff_c000)]
+            {
                 assert!(
                     banks.iter().any(|bank| {
                         let bank = bank.as_array().unwrap();
@@ -437,6 +437,15 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn xh2s_detector_arena_starts_in_ram() {
+        let state = xh2s_catalog_state();
+        assert!(state.ram.iter().any(|region| region.dram
+            && region.base == 0x8000_0000
+            && region.base + region.size == 0xf000_0000));
+        assert!(state.device.iter().all(|window| window.base != 0x8000_0000));
     }
 
     #[test]

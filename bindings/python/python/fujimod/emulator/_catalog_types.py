@@ -92,6 +92,19 @@ class AddressMapping(TypedDict, total=False):
     size: Required[RegionSize]
 
 
+class AfTensorHead(TypedDict, total=False):
+    anchors: Required[list[list[int]]]
+    grid: Required[int]
+
+
+class AfTensorLayout(TypedDict, total=False):
+    eye_classes: Required[list[int]]
+    face_class: Required[int]
+    heads: Required[list[AfTensorHead]]
+    network_size: Required[int]
+    source_crop: Required[list[int]]
+
+
 class AlarmInterval(TypedDict, total=False):
     seconds: Required[list[int]]
 
@@ -113,6 +126,7 @@ type ApplicationBlockInput = (
     | ApplicationBlockInputVariant2
     | ApplicationBlockInputVariant3
     | ApplicationBlockInputVariant4
+    | ApplicationBlockInputVariant5
 )
 
 
@@ -151,6 +165,14 @@ class ApplicationBlockInputVariant4(TypedDict, total=False):
     presented_jedec_id: NotRequired[int | None]
     seeds: Required[list[FlashSeed]]
     source: Required[ApplicationFlashSource]
+
+
+class ApplicationBlockInputVariant5(TypedDict, total=False):
+    block_id: Required[str]
+    delay_ticks: Required[int]
+    kind: Required[Literal["af_inputs"]]
+    layout: Required[AfTensorLayout]
+    mailbox_from_boot: Required[int]
 
 
 class ApplicationCommandImageInput(TypedDict, total=False):

@@ -3306,6 +3306,21 @@ mod completion_tests {
     use fujimod_catalog_resolution::ResolvedConfiguration;
 
     #[test]
+    fn xh2s_has_the_d28000_ready_and_completion_window() {
+        let resolved = ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let windows = device_windows(&resolved, &catalog_dram(&resolved)).unwrap();
+        let block = windows
+            .iter()
+            .find(|window| window.base == 0xffd2_8000)
+            .expect("X-H2S needs the d28000 window");
+        assert_eq!(block.kind, "completion-stub");
+        assert_eq!(
+            block.options.get("irq_pulse"),
+            Some(&toml::Value::Boolean(true))
+        );
+    }
+
+    #[test]
     fn a_completion_block_without_an_acknowledge_word_pulses_its_interrupt() {
         let resolved = ResolvedConfiguration::bundled("xm5-130").unwrap();
         let windows = device_windows(&resolved, &catalog_dram(&resolved)).unwrap();

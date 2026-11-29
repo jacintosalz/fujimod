@@ -82,13 +82,11 @@ fn yes() -> bool {
 pub struct Options {
     #[serde(default)]
     pub registers: Vec<Register>,
-    /// GIC INTID raised when a completion fires. The output is a level; an
-    /// edge-configured INTID latches on its rising edge.
+    /// GIC INTID raised when a completion fires.
     #[serde(default)]
     pub irq: Option<u32>,
-    /// Drive the line high and straight back low at each unmasked completion
-    /// instead of holding it until the acknowledge (for edge-configured INTIDs
-    /// whose driver has no acknowledge word).
+    /// Latch a discrete request at each unmasked completion. A block with
+    /// an acknowledge word can instead hold a level until the guest clears it.
     #[serde(default)]
     pub irq_pulse: bool,
     /// Word and bit number whose state masks the interrupt.
@@ -371,8 +369,7 @@ impl Device for CompletionStub {
             && self.options.irq_pulse
             && !self.masked()
         {
-            cx.set_irq(irq, true);
-            cx.set_irq(irq, false);
+            cx.pulse_irq(irq);
         }
         self.update_line(cx);
     }

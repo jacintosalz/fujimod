@@ -86,6 +86,9 @@ pub(crate) struct SetupHandoff {
     pub length: u64,
     pub sha256: String,
     pub source_straps: u32,
+    /// Physical reset inputs the body needs before the loader reads the controller.
+    #[serde(default)]
+    pub power_controller_registers: Option<BTreeMap<String, u16>>,
     /// Device windows the stock setup needs beyond the shared ROM-start fragment.
     #[serde(default)]
     pub device: Vec<DeviceWindow>,
@@ -215,9 +218,11 @@ impl RomStart {
     pub fn from_setup_handoff(handoff: SetupHandoff) -> Result<Self, String> {
         let straps = handoff.source_straps;
         let setup_windows = handoff.device.clone();
+        let reset_registers = handoff.power_controller_registers.clone();
         let mut start = Self::with_media(Entry::SetupHandoff(handoff), false, Vec::new(), false)?;
         start.source_straps = straps;
         start.setup_windows = setup_windows;
+        start.reset_registers = reset_registers;
         Ok(start)
     }
 
@@ -351,6 +356,16 @@ mod tests {
         let start = RomStart::from_setup_handoff(handoff).unwrap();
         assert_eq!(start.source_straps, 0);
         assert!(!start.card_present && start.card_files.is_empty());
+    }
+
+    #[test]
+    fn x_h2_setup_reports_the_controller_ready_with_a_wake_cause() {
+        let handoff = SetupHandoff::for_firmware("xh2-533").unwrap().unwrap();
+        let start = RomStart::from_setup_handoff(handoff).unwrap();
+        let registers = start.reset_registers.unwrap();
+        assert_eq!(registers["0"], 0x8202);
+        assert_eq!(registers["10"], 2);
+        assert!(!start.card_present);
     }
 
     #[test]

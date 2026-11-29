@@ -235,19 +235,60 @@ pub enum ApplicationBlockInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         presented_jedec_id: Option<u32>,
     },
+    /// Detector scenario layout for a command-driven AF accelerator.
+    AfInputs {
+        block_id: String,
+        layout: AfTensorLayout,
+        /// Mailbox displacement from the coprocessor's programmed boot address.
+        mailbox_from_boot: u32,
+        delay_ticks: u64,
+    },
 }
 
 impl ApplicationBlockInput {
     /// Named SoC block receiving this input.
     pub fn block_id(&self) -> &str {
         match self {
-            Self::Adc { block_id, .. }
+            Self::AfInputs { block_id, .. }
+            | Self::Adc { block_id, .. }
             | Self::Gpio { block_id, .. }
             | Self::Temperature { block_id, .. }
             | Self::SerialLine { block_id, .. }
             | Self::Flash { block_id, .. } => block_id,
         }
     }
+}
+
+/// Layout of packed anchor-grid outputs for a detector scene.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(target_os = "emscripten")),
+    derive(tsify::Tsify),
+    tsify(hashmap_as_object, missing_as_null)
+)]
+pub struct AfTensorLayout {
+    pub network_size: u16,
+    /// Left, top, width and height in source-image units.
+    pub source_crop: [u32; 4],
+    pub heads: Vec<AfTensorHead>,
+    pub face_class: u8,
+    pub eye_classes: [u8; 2],
+}
+
+/// One square grid and its three width/height anchor pairs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(
+    all(target_arch = "wasm32", not(target_os = "emscripten")),
+    derive(tsify::Tsify),
+    tsify(hashmap_as_object, missing_as_null)
+)]
+pub struct AfTensorHead {
+    pub grid: u16,
+    pub anchors: [[u16; 2]; 3],
 }
 
 /// One input pad level at reset.

@@ -398,6 +398,18 @@ fn register_with_resources(
                 )?),
             )?;
         }
+        "dv720" => {
+            use fujimod_emulator_xp5_imaging::{
+                af_inputs::Scenario,
+                dv720::{Dv720, Options},
+            };
+
+            let options: Options = toml::Value::Table(window.options.clone())
+                .try_into()
+                .map_err(|error| format!("DV720 options: {error}"))?;
+            let device = Dv720::new(window.base, window.size, options, Scenario::from_env()?)?;
+            bus.register(window.base, window.size, Box::new(device))?;
+        }
         "completion-stub" => {
             let options: fujimod_emulator_xp5_io::completion_stub::Options =
                 toml::Value::Table(window.options.clone())

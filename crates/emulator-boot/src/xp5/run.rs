@@ -3,6 +3,7 @@
 use super::{RunFacts, Startup};
 use crate::host::{parse_gpio, parse_number, parse_stub, parse_timed_poke};
 use crate::mod_loader;
+use fujimod_catalog_configuration::RunStart;
 use fujimod_catalog_resolution::ResolvedConfiguration;
 use fujimod_emulator::board::Board;
 use fujimod_emulator_cpu::ExecutionPolicy;
@@ -422,11 +423,16 @@ impl RunHost {
                 excluded.push((preload.address, super::manifest::preload_length(preload)?));
             }
             let stubbed: Vec<u64> = callee_stubs.iter().map(|stub| stub.address).collect();
-            loaded.place(
-                &mod_loader::BoardMachine(&session.board),
-                &excluded,
-                &stubbed,
-            )?;
+            if configuration.start == RunStart::Setup {
+                // The stock setup loader may still clear the mod arena during early boot.
+                loaded.validate_placement(&excluded, &stubbed)?;
+            } else {
+                loaded.place(
+                    &mod_loader::BoardMachine(&session.board),
+                    &excluded,
+                    &stubbed,
+                )?;
+            }
             Some(loaded)
         };
         for (port, pin, high) in gpio {
@@ -580,7 +586,7 @@ impl RunHost {
         }
         let next_patch = patches.advance(&session.board, now, *start, *ticks_per_second)?;
         if let Some(loaded) = fujimod.as_mut() {
-            loaded.attach_if_ready(&mod_loader::BoardMachine(&session.board), now)?;
+            loaded.advance(&mod_loader::BoardMachine(&session.board), now, &[])?;
         }
         while let Some(&(at, at_ms, (port, pin, high))) = timed_gpio.front() {
             if at > now {

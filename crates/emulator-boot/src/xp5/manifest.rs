@@ -276,6 +276,25 @@ mod tests {
     }
 
     #[test]
+    fn xh2_input_reports_idle_when_the_engine_stops() {
+        let windows = BootState::for_firmware("xh2-533", None)
+            .unwrap()
+            .with_catalog_windows(
+                &fujimod_catalog_resolution::ResolvedConfiguration::bundled("xh2-533").unwrap(),
+            )
+            .unwrap()
+            .device;
+        let input = windows
+            .iter()
+            .find(|window| window.kind == "imaging-input")
+            .unwrap();
+        assert_eq!(
+            input.options.get("idle_status").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
     fn xh2s_viewfinder_writes_use_spi_mode_zero() {
         let windows = xh2s_windows();
         let spi = windows

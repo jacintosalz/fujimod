@@ -13,6 +13,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod outlines;
+
+#[derive(PartialEq)]
+struct ScanoutInput {
+    width: u32,
+    height: u32,
+    planes: Vec<raster::Snapshot>,
+    outlines: Vec<outlines::Outline>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct State {
     regs: Vec<u32>,
@@ -57,7 +67,7 @@ pub struct Display {
     converted_osd: ConvertedOsd,
     needs_publication: bool,
     blank: Option<(u32, u32)>,
-    input: Option<(u32, u32, Vec<raster::Snapshot>)>,
+    input: Option<ScanoutInput>,
 }
 impl Display {
     pub fn new(base: u64, clocks: Clocks, config: Config) -> Result<Self, String> {
@@ -208,32 +218,37 @@ impl Display {
         if width > 8192 || height > 8192 {
             return Err("scanout canvas exceeds8192".into());
         }
-        let blank = planes.is_empty();
+        let outlines = outlines::decode(self.bank, &self.state.regs);
+        let blank = planes.is_empty() && outlines.is_empty();
         if blank && self.blank == Some((width, height)) {
             return Ok(());
         }
         if !blank {
             self.blank = None;
         }
-        let captured = planes
-            .into_iter()
-            .map(|p| raster::capture_into(|a, row| cx.ram_read(a, row), p, width, height))
-            .collect::<Result<Vec<_>, _>>()?;
-        if self
-            .input
-            .as_ref()
-            .is_some_and(|(w, h, old)| (*w, *h) == (width, height) && *old == captured)
-        {
+        let captured = ScanoutInput {
+            width,
+            height,
+            planes: planes
+                .into_iter()
+                .map(|p| raster::capture_into(|a, row| cx.ram_read(a, row), p, width, height))
+                .collect::<Result<Vec<_>, _>>()?,
+            outlines,
+        };
+        if self.input.as_ref() == Some(&captured) {
             return Ok(());
         }
         let mut rgba = vec![0; width as usize * height as usize * 4];
         for p in rgba.as_chunks_mut::<4>().0 {
             p[3] = 255;
         }
-        for p in &captured {
-            raster::composite_snapshot(p, width, height, &mut rgba)?;
+        for plane in &captured.planes {
+            raster::composite_snapshot(plane, width, height, &mut rgba)?;
         }
-        self.input = Some((width, height, captured));
+        for outline in &captured.outlines {
+            outline.composite(width as usize, height as usize, &mut rgba);
+        }
+        self.input = Some(captured);
         let changed = rgba != self.state.last_rgba;
         if changed {
             self.state.frames = self

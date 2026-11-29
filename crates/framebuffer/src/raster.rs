@@ -31,16 +31,8 @@ impl PixelOrder {
             Self::Argb => [b[1], b[2], b[3], b[0]],
             Self::Abgr => [b[3], b[2], b[1], b[0]],
             Self::YyCbCr | Self::Nv12 { .. } => {
-                let y = (b[0] as i32 - 16).max(0) * 298;
-                let cb = b[1] as i32 - 128;
-                let cr = b[2] as i32 - 128;
-                let c = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
-                [
-                    c(y + 409 * cr),
-                    c(y - 100 * cb - 208 * cr),
-                    c(y + 516 * cb),
-                    255,
-                ]
+                let [r, g, b] = limited_ycbcr_to_rgb([b[0], b[1], b[2]]);
+                [r, g, b, 255]
             }
         }
     }
@@ -52,6 +44,14 @@ pub enum Alpha {
     Premultiplied,
 }
 
+/// Convert an 8-bit limited-range BT.601 Y, Cb, Cr sample to RGB.
+pub fn limited_ycbcr_to_rgb([y, cb, cr]: [u8; 3]) -> [u8; 3] {
+    let y = (i32::from(y) - 16).max(0) * 298;
+    let cb = i32::from(cb) - 128;
+    let cr = i32::from(cr) - 128;
+    let c = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
+    [c(y + 409 * cr), c(y - 100 * cb - 208 * cr), c(y + 516 * cb)]
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane {
     pub address: u64,

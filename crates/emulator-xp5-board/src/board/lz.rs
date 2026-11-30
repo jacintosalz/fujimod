@@ -86,7 +86,7 @@ mod tests {
         graph
             .register(0xff90c000, 0x1000, Box::new(Gates::new(false)))
             .unwrap();
-        let mut bus = Bus::from_graph(Mode::Strict, graph).unwrap();
+        let mut bus = Bus::from_graph_one_bus(Mode::Strict, graph).unwrap();
         let mut host = RecordingHost::default();
         assert_eq!(
             bus.access(&mut host, 0, 0x1000, 0xff980064, 4, None)
@@ -113,7 +113,7 @@ mod tests {
             .register(0xff90c000, 0x1000, Box::new(Gates::new(false)))
             .unwrap();
         wire_clock(&mut graph, &window).unwrap();
-        let mut bus = Bus::from_graph(Mode::Strict, graph).unwrap();
+        let mut bus = Bus::from_graph_one_bus(Mode::Strict, graph).unwrap();
         let mut host = RecordingHost::default();
         let status = window.base + 0x64;
         assert!(bus.access(&mut host, 0, 0x1000, status, 4, None).is_err());
@@ -139,7 +139,7 @@ mod tests {
             .unwrap();
         wire_clock(&mut graph, window).unwrap();
 
-        let mut bus = Bus::from_graph(Mode::Strict, graph).unwrap();
+        let mut bus = Bus::from_graph_one_bus(Mode::Strict, graph).unwrap();
         let mut host = RecordingHost::default();
         let status = window.base + 0x64;
         let read =

@@ -325,3 +325,30 @@ fn controls_only_directories_validate_without_hardware_records() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sensor_counter_clock_schema_rejects_zero() {
+    let (_, schema) = fujimod_catalog_schemas::generated_documents()
+        .into_iter()
+        .find(|(name, _)| *name == "body.schema.json")
+        .unwrap();
+    let validator = validator_for(&schema).unwrap();
+    let mut body: Value =
+        serde_json::from_str(include_str!("../../../catalog/bodies/xh2s/body.json")).unwrap();
+    let sensor = body["hardware"]["board"]["block_overrides"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["block_id"] == "sensor")
+        .unwrap();
+    sensor["device"]["frame_counter_clock_hz"] = 0.into();
+    assert!(!validator.is_valid(&body));
+    let sensor = body["hardware"]["board"]["block_overrides"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["block_id"] == "sensor")
+        .unwrap();
+    sensor["device"]["frame_counter_clock_hz"] = 1.into();
+    assert!(validator.is_valid(&body));
+}

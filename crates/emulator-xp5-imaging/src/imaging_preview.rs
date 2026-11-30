@@ -187,10 +187,25 @@ impl Preview {
                     | "source_luma"
                     | "retain_words"
                     | "focus_filters"
+                    | "receiver_frames"
                     | "focus_window"
+                    | "focus_filter_enable_bit"
+                    | "focus_cells_enable_bit"
+                    | "focus_auxiliary_enable_bit"
+                    | "focus_window_origin"
+                    | "focus_window_extent"
+                    | "focus_window_register_match"
             )
         }) {
             return Err("unknown preview option".into());
+        }
+        let receiver_frames = options
+            .get("receiver_frames")
+            .map(|v| v.as_bool().ok_or("preview receiver_frames must be boolean"))
+            .transpose()?
+            .unwrap_or(false);
+        if rifp && receiver_frames {
+            return Err("RIFP cannot use preview receiver frames".into());
         }
         let source_luma = options
             .get("source_luma")
@@ -222,8 +237,46 @@ impl Preview {
                 .as_bool()
                 .ok_or("preview focus_window must be a boolean")?,
         };
-        if rifp && (focus_filters || focus_window) {
+        let enable_bit = |key: &str, default: u32| -> Result<u32, String> {
+            match options.get(key) {
+                None => Ok(1 << default),
+                Some(value) => value
+                    .as_integer()
+                    .filter(|bit| (0..=10).contains(bit))
+                    .map(|bit| 1u32 << bit)
+                    .ok_or_else(|| format!("preview {key} must be an integer bit from 0 to 10")),
+            }
+        };
+        let pair = |value: &toml::Value| -> Result<[u32; 2], String> {
+            let values = value
+                .as_array()
+                .filter(|v| v.len() == 2)
+                .ok_or("focus-window coordinates require two integers")?;
+            let number = |value: &toml::Value| {
+                value
+                    .as_integer()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| "focus-window coordinates must be unsigned integers".to_string())
+            };
+            Ok([number(&values[0])?, number(&values[1])?])
+        };
+        let coordinates = match (options.get("focus_window_origin"), options.get("focus_window_extent")) {
+            (None, None) => None,
+            (Some(origin), Some(extent)) if focus_window && !rifp => Some((pair(origin)?,pair(extent)?)),
+            _ => return Err("focus-window coordinates require a focus window and both origin and extent on the input buffer".into()),
+        };
+        let filter_enable = enable_bit("focus_filter_enable_bit", 7)?;
+        let cells_enable = enable_bit("focus_cells_enable_bit", 8)?;
+        let auxiliary_enable = enable_bit("focus_auxiliary_enable_bit", 8)?;
+        if rifp
+            && (focus_filters
+                || focus_window
+                || options.keys().any(|key| key.ends_with("_enable_bit")))
+        {
             return Err("focus_filters and focus_window are input buffer options".into());
+        }
+        if options.contains_key("focus_window_register_match") && coordinates.is_none() {
+            return Err("focus-window register match requires explicit coordinates".into());
         }
         let window = focus_window.then_some((0x7c, 0x80));
         if rifp {
@@ -253,7 +306,7 @@ impl Preview {
                     if focus_filters {
                         Output {
                             enable_word: 0,
-                            bit: 1 << 7,
+                            bit: filter_enable,
                             low: 0x400,
                             high: 0x404,
                             high_mask: 7,
@@ -265,7 +318,7 @@ impl Preview {
                     } else {
                         Output {
                             enable_word: 0,
-                            bit: 1 << 7,
+                            bit: filter_enable,
                             low: 0x400,
                             high: 0x404,
                             high_mask: 7,
@@ -293,7 +346,7 @@ impl Preview {
                     // (setter 0x135f85c) is not decoded and is taken as the same bit.
                     Output {
                         enable_word: 0,
-                        bit: 1 << 8,
+                        bit: cells_enable,
                         low: 0x410,
                         high: 0x414,
                         high_mask: 7,
@@ -304,7 +357,7 @@ impl Preview {
                     },
                     Output {
                         enable_word: 0,
-                        bit: 1 << 8,
+                        bit: auxiliary_enable,
                         low: 0x418,
                         high: 0x41c,
                         high_mask: 7,
@@ -315,7 +368,7 @@ impl Preview {
                     },
                     Output {
                         enable_word: 0,
-                        bit: 1 << 8,
+                        bit: auxiliary_enable,
                         low: 0x420,
                         high: 0x424,
                         high_mask: 7,
@@ -326,10 +379,21 @@ impl Preview {
                     },
                 ],
                 reset_ticks: 0,
-                period_ticks: Some(delay),
+                period_ticks: (!receiver_frames).then_some(delay),
             },
             None,
         )?;
+        let input = match coordinates {
+            Some((origin, extent)) => input.with_focus_window_coordinates(origin, extent)?,
+            None => input,
+        };
+        let input = match options.get("focus_window_register_match") {
+            None => input,
+            Some(value) => {
+                let [register, value] = pair(value)?;
+                input.with_focus_window_register_match(u64::from(register), value)?
+            }
+        };
         Ok(Self::Input(if retain_words {
             input.with_retained_window()
         } else {
@@ -842,6 +906,95 @@ mod tests {
     use super::*;
     use fujimod_emulator_devices::test_host::recording::RecordingHost;
     #[test]
+    fn receiver_frames_complete_once_at_frame_end_and_preserve_the_default_clock() {
+        use fujimod_emulator_sensor_input::{
+            sensor::{Gates, Sensor},
+            slvs::{Control, Receiver, Wiring as ReceiverWiring},
+        };
+        let make = |suffix: &str| {
+            Preview::new(
+                false,
+                Io::default(),
+                &toml::from_str(&format!("frame_period_us=1000\nsource_luma=128\n{suffix}"))
+                    .unwrap(),
+            )
+        };
+        let mut preview = make("receiver_frames=true").unwrap();
+        let Preview::Input(input) = &preview else {
+            panic!("preview input");
+        };
+        let input = input.clone();
+        let sensor = Sensor::new(None, Gates::default());
+        sensor.0.lock().unwrap().writes = 1;
+        let mut receiver = Receiver::new(
+            sensor,
+            ReceiverWiring {
+                base: 0xff940000,
+                normal_irqs: vec![154],
+                error_irqs: vec![155],
+                output_channels: vec![],
+                timing_output: false,
+                control: Control {
+                    run_mask: 0x11,
+                    run_value: 0x11,
+                    reset_pulse: 0,
+                    reset_ticks: 0,
+                },
+            },
+            1_000_000,
+            100_000,
+        )
+        .unwrap()
+        .with_input_buffer(input.clone());
+        let mut host = RecordingHost::default();
+        preview.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0001);
+        receiver.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff940000, 4, 0x11);
+        assert_eq!(preview.next_deadline(0), None);
+        host.now = 1_000_000;
+        preview.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 0);
+        host.now = 1_100_000;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        let external_state = preview.save();
+        let checkpoint = preview.checkpoint().unwrap();
+        preview.restore_checkpoint(&checkpoint).unwrap();
+        assert_eq!(preview.next_deadline(host.now), None);
+        preview.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0000);
+        host.now = 2_100_000;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        receiver.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff940000, 4, 1);
+        host.now = 9_000_000;
+        receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
+        assert_eq!(input.save()["state"]["frames"], 1);
+        let mut legacy = make("").unwrap();
+        assert_eq!(legacy.save(), make("receiver_frames=false").unwrap().save());
+        legacy.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0001);
+        assert!(legacy.next_deadline(host.now).is_some());
+        assert!(legacy.validate_checkpoint(&checkpoint).is_err());
+        assert!(legacy.restore(&external_state).is_err());
+        assert!(
+            preview
+                .validate_checkpoint(&legacy.checkpoint().unwrap())
+                .is_err()
+        );
+        assert!(preview.restore(&legacy.save()).is_err());
+        assert!(make("receiver_frames=1").is_err());
+        assert!(
+            Preview::new(
+                true,
+                Io::default(),
+                &toml::from_str("frame_period_us=1000\nsource_luma=128\nreceiver_frames=true")
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
+    #[test]
     fn ibuf_status_is_guest_w1c_and_statistics_use_programmed_dma() {
         let statistics = Statistics::new(
             super::super::STATISTICS_BASE,
@@ -1017,6 +1170,185 @@ mod tests {
         // Without a sensor scene the four filter planes (0x1000 bytes) are written as zero.
         assert!(host.ram[0x100..0x1100].iter().all(|v| *v == 0));
         assert!(host.ram[0x1100..].iter().all(|v| *v == 0x55));
+    }
+
+    fn completed_focus_outputs(extra_options: &str, enables: u32) -> (Vec<u8>, Value) {
+        let options =
+            format!("frame_period_us=1000\nsource_luma=128\nfocus_filters=true\n{extra_options}");
+        let mut preview = Preview::new(false, Io::default(), &toml::from_str(&options).unwrap())
+            .unwrap()
+            .with_statistics(
+                Statistics::new(
+                    super::super::STATISTICS_BASE,
+                    super::super::STATISTICS_BANK_SIZE,
+                )
+                .unwrap(),
+            );
+        let mut host = RecordingHost {
+            ram_base: 0x1_0000_0000,
+            ram: vec![0x55; 0x8000],
+            ..Default::default()
+        };
+        for (low, offset) in [
+            (0x400, 0x100),
+            (0x410, 0x2100),
+            (0x418, 0x4200),
+            (0x420, 0x4700),
+            (0x428, 0x5000),
+        ] {
+            for (word, value) in [(low, offset), (low + 4, 1)] {
+                preview.write(
+                    &mut Cx::new(&mut host, 0, 0, 0),
+                    0xff974000 + word,
+                    4,
+                    value,
+                );
+            }
+        }
+        preview.write(
+            &mut Cx::new(&mut host, 0, 0, 0),
+            0xff974004,
+            4,
+            0x7ff0000 | u64::from(enables),
+        );
+        assert!(host.ram.iter().all(|byte| *byte == 0x55));
+        host.now = 1_000_000;
+        let mut cx = Cx::new(&mut host, 0, 0, 0);
+        preview.advance(&mut cx);
+        assert!(cx.refusal().is_none());
+        (host.ram, preview.save())
+    }
+
+    #[test]
+    fn default_focus_enable_profile_is_byte_identical_to_legacy_layout() {
+        let explicit =
+            "focus_filter_enable_bit=7\nfocus_cells_enable_bit=8\nfocus_auxiliary_enable_bit=8";
+        for enables in [0, 1 << 4, 1 << 6, 1 << 7, 1 << 8, 1 << 9, 0x7ff] {
+            assert_eq!(
+                completed_focus_outputs("", enables),
+                completed_focus_outputs(explicit, enables)
+            );
+        }
+    }
+
+    #[test]
+    fn body_declared_focus_enables_write_each_output_and_leave_ae_intact() {
+        let declared =
+            "focus_filter_enable_bit=4\nfocus_cells_enable_bit=6\nfocus_auxiliary_enable_bit=7";
+        for (enable, ranges) in [
+            (1 << 4, vec![(0x100, 0x1100)]),
+            (1 << 6, vec![(0x2100, 0x4100)]),
+            (1 << 7, vec![(0x4200, 0x4600), (0x4700, 0x4b00)]),
+        ] {
+            let (bytes, _) = completed_focus_outputs(declared, enable);
+            let mut expected = vec![0x55; 0x8000];
+            for (start, end) in ranges {
+                expected[start..end].fill(0);
+            }
+            assert_eq!(bytes, expected);
+        }
+        // Even with every focus output enabled, the entire AE DMA and its boundary
+        // bytes remain identical to the legacy profile. No filter data is sent to AE.
+        let (legacy, _) = completed_focus_outputs("", 0x7ff);
+        let (declared, _) = completed_focus_outputs(declared, 0x7ff);
+        assert_eq!(&declared[0x4fff..0x5c01], &legacy[0x4fff..0x5c01]);
+        assert!(declared[0x5000..0x5c00].iter().any(|v| *v != 0x55));
+    }
+
+    #[test]
+    fn focus_enables_preserve_real_bank_ae_and_boundary_bytes() {
+        let run = |mask: u32| {
+            let mut preview = Preview::new(false,Io::default(),&toml::from_str(
+                "frame_period_us=1000\nsource_luma=128\nfocus_filters=true\nfocus_filter_enable_bit=4\nfocus_cells_enable_bit=6\nfocus_auxiliary_enable_bit=7").unwrap()).unwrap()
+                .with_statistics(Statistics::new(super::super::STATISTICS_BASE,super::super::STATISTICS_BANK_SIZE).unwrap());
+            let mut host = RecordingHost {
+                ram_base: 0x1_0000_0000,
+                ram: vec![0x55; 0x8000],
+                ..Default::default()
+            };
+            for (low, offset) in [
+                (0x400, 0),
+                (0x428, 0x1060),
+                (0x410, 0x41a0),
+                (0x418, 0x21a0),
+                (0x420, 0x25a0),
+            ] {
+                let mut cx = Cx::new(&mut host, 0, 0, 0);
+                preview.write(&mut cx, 0xff974000 + low, 4, offset);
+                preview.write(&mut cx, 0xff974000 + low + 4, 4, 1);
+            }
+            preview.write(
+                &mut Cx::new(&mut host, 0, 0, 0),
+                0xff974004,
+                4,
+                u64::from(0x7ff0000 | mask),
+            );
+            host.now = 1_000_000;
+            let mut cx = Cx::new(&mut host, 0, 0, 0);
+            preview.advance(&mut cx);
+            assert!(cx.refusal().is_none());
+            host.ram
+        };
+        let ae_only = run(1 << 9);
+        assert!(ae_only[0x1060..0x1c60].iter().any(|v| *v != 0x55));
+        for mask in [1 << 4, 1 << 6, 1 << 7, (1 << 4) | (1 << 6) | (1 << 7)] {
+            let bytes = run(mask | (1 << 9));
+            assert_eq!(&bytes[0x1060..0x1c60], &ae_only[0x1060..0x1c60]);
+            for gap in [
+                0x1000..0x1060,
+                0x1c60..0x21a0,
+                0x29a0..0x41a0,
+                0x61a0..0x8000,
+            ] {
+                assert!(bytes[gap].iter().all(|v| *v == 0x55));
+            }
+            assert!(
+                bytes[..0x1000]
+                    .iter()
+                    .all(|v| *v == if mask & (1 << 4) != 0 { 0 } else { 0x55 })
+            );
+        }
+    }
+
+    #[test]
+    fn focus_window_coordinates_require_complete_valid_input_geometry() {
+        for extra in [
+            "focus_window_origin=[6,34]",
+            "focus_window_origin=[6,34]\nfocus_window_extent=[3120,0]",
+            "focus_window_origin=[-1,34]\nfocus_window_extent=[3120,1040]",
+            "focus_window_origin=[6]\nfocus_window_extent=[3120,1040]",
+        ] {
+            let text = format!("frame_period_us=1000\nsource_luma=128\nfocus_window=true\n{extra}");
+            assert!(Preview::new(false, Io::default(), &toml::from_str(&text).unwrap()).is_err());
+        }
+        let text = "frame_period_us=1000\nsource_luma=128\nfocus_window=true\nfocus_window_origin=[6,34]\nfocus_window_extent=[3120,1040]";
+        assert!(Preview::new(false, Io::default(), &toml::from_str(text).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn focus_enable_options_reject_invalid_bits_and_rifp_use() {
+        for value in ["-1", "11", "true", "4.5"] {
+            assert!(
+                Preview::new(
+                    false,
+                    Io::default(),
+                    &toml::from_str(&format!(
+                        "frame_period_us=1000\nsource_luma=128\nfocus_filter_enable_bit={value}"
+                    ))
+                    .unwrap()
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            Preview::new(
+                true,
+                Io::default(),
+                &toml::from_str("completion_us=1000\nsource_luma=128\nfocus_cells_enable_bit=6")
+                    .unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]

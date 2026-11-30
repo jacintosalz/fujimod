@@ -1866,8 +1866,60 @@ fn block_window(
         }
         BlockDevice::ImagingPaf { .. } => "imaging-paf",
         BlockDevice::ImagingPreview {
-            focus_statistics, ..
+            receiver_frames,
+            focus_statistics,
+            focus_output_enable_bits,
+            focus_window_coordinates,
+            ..
         } => {
+            if *receiver_frames {
+                options.insert("receiver_frames".into(), toml::Value::Boolean(true));
+            }
+            if let Some(bits) = focus_output_enable_bits {
+                options.insert(
+                    "focus_filter_enable_bit".into(),
+                    integer(u64::from(bits.filters)),
+                );
+                options.insert(
+                    "focus_cells_enable_bit".into(),
+                    integer(u64::from(bits.cells)),
+                );
+                options.insert(
+                    "focus_auxiliary_enable_bit".into(),
+                    integer(u64::from(bits.auxiliary)),
+                );
+            }
+            if let Some(rectangle) = focus_window_coordinates {
+                if let Some(selector) = &rectangle.when_register_word {
+                    options.insert(
+                        "focus_window_register_match".into(),
+                        toml::Value::Array(vec![
+                            integer(u64::from(selector.offset)),
+                            integer(u64::from(selector.value)),
+                        ]),
+                    );
+                }
+                options.insert(
+                    "focus_window_origin".into(),
+                    toml::Value::Array(
+                        rectangle
+                            .origin
+                            .iter()
+                            .map(|v| integer(u64::from(*v)))
+                            .collect(),
+                    ),
+                );
+                options.insert(
+                    "focus_window_extent".into(),
+                    toml::Value::Array(
+                        rectangle
+                            .extent
+                            .iter()
+                            .map(|v| integer(u64::from(*v)))
+                            .collect(),
+                    ),
+                );
+            }
             if *focus_statistics {
                 options.insert("focus_filters".into(), toml::Value::Boolean(true));
                 options.insert("focus_window".into(), toml::Value::Boolean(true));
@@ -2257,8 +2309,29 @@ fn block_window(
         }
         BlockDevice::Decompressor { .. } => "lz",
         BlockDevice::Movdc { .. } => "movdc",
-        BlockDevice::SensorCommand { .. } => {
+        BlockDevice::SensorCommand {
+            frame_counter_clock_hz,
+            frame_counter_clock_when_register_word,
+            ..
+        } => {
             options.insert("command_latency_us".into(), integer(1));
+            if let Some(hz) = frame_counter_clock_hz {
+                if !(1..=1_000_000_000).contains(hz) {
+                    return Err(
+                        "sensor frame counter clock must be a positive bounded frequency".into(),
+                    );
+                }
+                options.insert("frame_counter_clock_hz".into(), integer(*hz));
+                if let Some(word) = frame_counter_clock_when_register_word {
+                    options.insert(
+                        "frame_counter_clock_when_register_word".into(),
+                        toml::Value::Table(toml::Table::from_iter([
+                            ("offset".into(), integer(u64::from(word.offset))),
+                            ("value".into(), integer(u64::from(word.value))),
+                        ])),
+                    );
+                }
+            }
             // The sensor chip's facts are the body's one image-sensor part.
             let sensors: Vec<_> = selection
                 .parts
@@ -3247,6 +3320,7 @@ mod image_sensor_tests {
     fn the_sensor_window_carries_the_body_sensor_part() {
         for firmware in ["xt5-431", "xh2-530", "xe5-112", "x100vi-131"] {
             let options = sensor(&ResolvedConfiguration::bundled(firmware).unwrap()).unwrap();
+            assert!(!options.contains_key("frame_counter_clock_hz"));
             assert_eq!(options.get("read_gate"), Some(&gate(0x59, 4)), "{firmware}");
             assert_eq!(options.get("standby_gate"), Some(&gate(0, 1)), "{firmware}");
             assert_eq!(
@@ -3260,6 +3334,31 @@ mod image_sensor_tests {
         }
         // The X-H2S sensor has neither gate and no decoded readout.
         let options = sensor(&ResolvedConfiguration::bundled("xh2s-730").unwrap()).unwrap();
+        assert_eq!(
+            options["frame_counter_clock_hz"].as_integer(),
+            Some(72_000_000)
+        );
+        assert_eq!(
+            options["frame_counter_clock_when_register_word"]["offset"].as_integer(),
+            Some(12)
+        );
+        assert_eq!(
+            options["frame_counter_clock_when_register_word"]["value"].as_integer(),
+            Some(0x04340c4e)
+        );
+        let resolved = ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let windows = device_windows(&resolved, &super::catalog_dram(&resolved)).unwrap();
+        let preview = &windows
+            .iter()
+            .find(|w| w.kind == "imaging-preview")
+            .unwrap()
+            .options;
+        assert_eq!(preview["receiver_frames"].as_bool(), Some(true));
+        assert_eq!(preview["focus_filter_enable_bit"].as_integer(), Some(4));
+        assert_eq!(
+            preview["focus_window_origin"].as_array().unwrap()[1].as_integer(),
+            Some(34)
+        );
         for key in [
             "read_gate",
             "standby_gate",
@@ -3288,6 +3387,9 @@ mod image_sensor_tests {
             block_id: id.into(),
             device: BlockDevice::ImagingPreview {
                 focus_statistics: enabled,
+                receiver_frames: false,
+                focus_output_enable_bits: None,
+                focus_window_coordinates: None,
                 basis: "test preview selection".into(),
             },
         };

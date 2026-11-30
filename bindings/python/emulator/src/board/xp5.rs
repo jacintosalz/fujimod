@@ -93,6 +93,14 @@ impl Board {
             .key(&mut opened.session, at_ns, key, pressed)
             .map_err(error)
     }
+    /// Plug or unplug the sink on the XP5 board's declared HDMI connector.
+    fn xp5_hdmi_cable(&mut self, connected: bool) -> PyResult<()> {
+        let opened = self.xp5_opened_mut("HDMI cable input")?;
+        opened
+            .inputs
+            .hdmi_cable(&mut opened.session, connected)
+            .map_err(error)
+    }
     /// Plug (True) or unplug a USB cable from a data host: the connection
     /// status word, the power controller's supply bits and the DWC3 link.
     fn xp5_usb_cable(&mut self, connected: bool) -> PyResult<()> {

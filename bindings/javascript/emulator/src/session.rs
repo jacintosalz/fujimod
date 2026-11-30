@@ -192,6 +192,7 @@ impl Session {
                             display::Config {
                                 period_ns: d.period_ns,
                                 raw_formats: formats,
+                                ..Default::default()
                             },
                         )
                         .is_some()

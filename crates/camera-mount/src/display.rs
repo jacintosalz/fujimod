@@ -341,6 +341,7 @@ impl Profile {
                         bank: output as usize,
                         regs: r,
                         formats: [Encoding::Unresolved; 4],
+                        converted_osd: Default::default(),
                         osd_double_size: false,
                     }
                     .planes(&mut *read)?;

@@ -10,6 +10,7 @@ pub(crate) fn configure(
     options: &toml::Table,
 ) -> Result<Config, String> {
     let valid = [
+        "converted_osd",
         "osd_double_size",
         "frame_dir",
         "frame_period_ns",
@@ -38,6 +39,15 @@ pub(crate) fn configure(
     };
     let mut config = Config {
         period_ns: number("frame_period_ns")?,
+        converted_osd: options
+            .get("converted_osd")
+            .cloned()
+            .map(|v| {
+                v.try_into()
+                    .map_err(|e| format!("invalid converted_osd: {e}"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         osd_double_size: options
             .get("osd_double_size")
             .map(|v| v.as_bool().ok_or("osd_double_size must be a boolean"))

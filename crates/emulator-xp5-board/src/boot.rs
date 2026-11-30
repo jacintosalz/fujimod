@@ -651,7 +651,52 @@ pub fn windows_from_blocks(
             memory,
         )? {
             let mut options = options;
-            if !options.contains_key("registers")
+            let mut kind = kind;
+            if let Some(ApplicationBlockInput::AfInputs {
+                layout,
+                mailbox_from_boot,
+                delay_ticks,
+                ..
+            }) = inputs.iter().find(|input| input.block_id() == block.id)
+            {
+                let irq = block
+                    .interrupts
+                    .iter()
+                    .find(|irq| irq.output == "irq")
+                    .ok_or_else(|| format!("{}: AF accelerator needs an interrupt", block.id))?;
+                if kind != "bringup-stub" || ticks_per_second % 1000 != 0 {
+                    return Err(format!(
+                        "{}: invalid AF accelerator window or timebase",
+                        block.id
+                    ));
+                }
+                kind = "dv720";
+                options = toml::Table::new();
+                options.insert("irq".into(), i64::from(irq.line).into());
+                options.insert(
+                    "delay_ticks".into(),
+                    i64::try_from(*delay_ticks)
+                        .map_err(|_| "AF accelerator delay exceeds the run format")?
+                        .into(),
+                );
+                options.insert(
+                    "ticks_per_ms".into(),
+                    i64::try_from(ticks_per_second / 1000)
+                        .map_err(|_| "AF accelerator tick rate exceeds the run format")?
+                        .into(),
+                );
+                options.insert(
+                    "mailbox_from_boot".into(),
+                    i64::from(*mailbox_from_boot).into(),
+                );
+                options.insert(
+                    "af_inputs".into(),
+                    toml::Value::try_from(layout)
+                        .map_err(|error| format!("AF accelerator layout: {error}"))?,
+                );
+            }
+            if kind != "dv720"
+                && !options.contains_key("registers")
                 && block
                     .registers
                     .iter()
@@ -3574,6 +3619,46 @@ mod firmware_entry_tests {
 mod completion_tests {
     use super::{catalog_dram, device_windows};
     use fujimod_catalog_resolution::ResolvedConfiguration;
+
+    #[test]
+    fn xh2s_has_the_d28000_ready_and_completion_window() {
+        let resolved = ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let windows = device_windows(&resolved, &catalog_dram(&resolved)).unwrap();
+        let block = windows
+            .iter()
+            .find(|window| window.base == 0xffd2_8000)
+            .expect("X-H2S needs the d28000 window");
+        assert_eq!(block.kind, "completion-stub");
+        assert_eq!(
+            block.options.get("irq_pulse"),
+            Some(&toml::Value::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn xh2s_profile_selects_the_af_tensor_layout() {
+        let resolved = ResolvedConfiguration::bundled("xh2s-730").unwrap();
+        let windows = device_windows(&resolved, &catalog_dram(&resolved)).unwrap();
+        let block = windows
+            .iter()
+            .find(|window| window.kind == "dv720")
+            .expect("X-H2S declares the AF accelerator layout");
+        let options: fujimod_emulator_xp5_imaging::dv720::Options =
+            toml::Value::Table(block.options.clone())
+                .try_into()
+                .unwrap();
+        assert_eq!(block.base, 0xffe0_0000);
+        assert_eq!(options.irq, 224);
+        assert_eq!(
+            options
+                .af_inputs
+                .heads
+                .iter()
+                .map(|head| head.bytes())
+                .sum::<usize>(),
+            0xcff30
+        );
+    }
 
     #[test]
     fn a_completion_block_without_an_acknowledge_word_pulses_its_interrupt() {

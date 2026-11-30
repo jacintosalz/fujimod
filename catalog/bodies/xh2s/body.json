@@ -74,6 +74,79 @@
               "high": false
             }
           ]
+        },
+        {
+          "kind": "af_inputs",
+          "block_id": "dv720",
+          "layout": {
+            "network_size": 416,
+            "source_crop": [
+              0,
+              60,
+              640,
+              360
+            ],
+            "heads": [
+              {
+                "grid": 13,
+                "anchors": [
+                  [
+                    91,
+                    162
+                  ],
+                  [
+                    158,
+                    205
+                  ],
+                  [
+                    250,
+                    332
+                  ]
+                ]
+              },
+              {
+                "grid": 26,
+                "anchors": [
+                  [
+                    25,
+                    42
+                  ],
+                  [
+                    41,
+                    67
+                  ],
+                  [
+                    75,
+                    94
+                  ]
+                ]
+              },
+              {
+                "grid": 52,
+                "anchors": [
+                  [
+                    4,
+                    4
+                  ],
+                  [
+                    7,
+                    15
+                  ],
+                  [
+                    13,
+                    25
+                  ]
+                ]
+              }
+            ],
+            "face_class": 1,
+            "eye_classes": [
+              3,
+              4
+            ]
+          },
+          "mailbox_from_boot": 20224,
+          "delay_ticks": 200000
         }
       ],
       "parts": [

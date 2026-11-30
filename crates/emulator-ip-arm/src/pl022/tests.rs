@@ -142,7 +142,31 @@ fn interrupt_masks_timeout_clear_and_host_inspection_are_distinct() {
     assert_eq!(c.next_deadline(9000), None);
 }
 #[test]
-fn rewriting_configuration_does_not_change_unread_receive_data() {
+fn rewriting_divider_preserves_pending_frame_and_unread_data() {
+    let mut h = RecordingHost::default();
+    let mut c = controller();
+    configure(&mut c, &mut h, true);
+    write(&mut c, &mut h, 8, 0x34);
+    let before = c.save();
+    // CPSDVSR bit zero is ignored, so both writes preserve the effective divider.
+    for value in [6, 7] {
+        write(&mut c, &mut h, 0x10, value);
+        assert_eq!(c.save(), before);
+    }
+    let mut cx = Cx::new(&mut h, 0, 0x1234, 0);
+    c.write(&mut cx, BASE + 0x10, 2, 4);
+    assert!(cx.is_unmodeled());
+    assert_eq!(c.save(), before);
+    tick(&mut c, &mut h, 1000);
+    write(&mut c, &mut h, 4, 0);
+    let before = c.save();
+    write(&mut c, &mut h, 0x10, 6);
+    assert_eq!(c.save(), before);
+    assert_eq!(read(&mut c, &mut h, 8), 0x34);
+}
+
+#[test]
+fn rewriting_cr0_does_not_change_unread_receive_data() {
     let mut h = RecordingHost::default();
     let mut c = controller();
     configure(&mut c, &mut h, true);

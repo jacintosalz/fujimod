@@ -3416,6 +3416,7 @@ dependencies = [
  "fujimod-emulator-sensor-input",
  "fujimod-emulator-xp5-io",
  "fujimod-workspace-hack",
+ "half",
  "serde",
  "serde_json",
  "toml 1.1.8+spec-1.1.0",

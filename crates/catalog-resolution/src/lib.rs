@@ -725,6 +725,9 @@ fn application_inputs_selection(
     for input in &inputs.blocks {
         let selected = block(input.block_id())?;
         let valid = match input {
+            ApplicationBlockInput::AfInputs { .. } => {
+                selected.kind == SocBlockKind::ImagingController
+            }
             ApplicationBlockInput::Adc { .. } => selected.kind == SocBlockKind::Adc,
             ApplicationBlockInput::Gpio { .. } => selected.kind == SocBlockKind::Gpio,
             ApplicationBlockInput::SerialLine { .. } => {

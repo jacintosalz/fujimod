@@ -1,6 +1,25 @@
 //! XP5 display DMA geometry, including native format-0 and emulator converter output.
 pub mod emulator_codec;
-use fujimod_framebuffer::raster::{PixelOrder, Plane};
+use fujimod_framebuffer::raster::{Alpha, PixelOrder, Plane};
+use serde::Deserialize;
+
+/// Pixel interpretation of a linear publication from the emulator converter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConvertedOsd {
+    #[default]
+    Bgra8888Straight,
+    Abgr8888Premultiplied,
+}
+impl ConvertedOsd {
+    fn pixel_format(self) -> (PixelOrder, Alpha) {
+        match self {
+            Self::Bgra8888Straight => (PixelOrder::Bgra, Alpha::Straight),
+            Self::Abgr8888Premultiplied => (PixelOrder::Abgr, Alpha::Premultiplied),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Encoding {
     Unresolved,
@@ -113,6 +132,7 @@ pub struct Decoder<'a> {
     pub bank: usize,
     pub regs: &'a [u32],
     pub formats: [Encoding; 4],
+    pub converted_osd: ConvertedOsd,
     /// Experimental separate 2x output stage for converted OSD bit 8.
     pub osd_double_size: bool,
 }
@@ -230,6 +250,7 @@ impl Decoder<'_> {
                 work_width: ww,
                 work_height: wh,
                 order,
+                alpha: Alpha::Straight,
             });
         }
         for n in 0..2 {
@@ -287,6 +308,7 @@ impl Decoder<'_> {
             }
             let address = ((self.r(a) & 7) as u64) << 32 | self.r(a + 4) as u64;
             let mut sampling = None;
+            let mut alpha = Alpha::Straight;
             let (order, stride) = if let Some(order) = raw_order {
                 (order, self.r(a + 0x14) & 0xfffff)
             } else {
@@ -325,7 +347,9 @@ impl Decoder<'_> {
                         continue;
                     }
                     let h = publication.geometry;
-                    (PixelOrder::Bgra, h.stride, h.width, h.height)
+                    let (order, converted_alpha) = self.converted_osd.pixel_format();
+                    alpha = converted_alpha;
+                    (order, h.stride, h.width, h.height)
                 };
                 // A descriptor publishes its dimensions at+18,
                 // Q12 sampling ratios at+24. Work dimensions can
@@ -396,6 +420,7 @@ impl Decoder<'_> {
                 work_width: ww,
                 work_height: wh,
                 order,
+                alpha,
             });
         }
         Ok((planes, messages))
@@ -425,6 +450,7 @@ mod tests {
                 bank: 0,
                 regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                converted_osd: ConvertedOsd::default(),
                 osd_double_size: enabled,
             }
             .planes(|_, _| Ok(header.to_vec()))
@@ -477,6 +503,7 @@ mod tests {
                 bank: 0,
                 regs: &regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                converted_osd: ConvertedOsd::default(),
                 osd_double_size: false,
             };
             let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
@@ -499,6 +526,7 @@ mod tests {
                 bank: 0,
                 regs: &regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                converted_osd: ConvertedOsd::default(),
                 osd_double_size: false,
             };
             let read = |at: u64, bytes: usize| Ok(ram[at as usize..at as usize + bytes].to_vec());
@@ -512,6 +540,59 @@ mod tests {
         }
     }
     #[test]
+    fn private_transport_uses_the_configured_osd_format() {
+        const PRIMARY: u64 = 0x1000;
+        const SECONDARY: u64 = 0x2000;
+        let pixels = [128, 10, 20, 30];
+        let header = emulator_codec::encode(PRIMARY, 1, 1, &pixels).unwrap();
+        let mut regs = vec![0; REGISTER_BYTES / 4];
+        regs[8 / 4] = 1 << 20;
+        let osd = 0x58 / 4;
+        regs[osd + 1] = PRIMARY as u32;
+        regs[osd + 3] = SECONDARY as u32;
+        regs[osd + 4] = 1;
+        regs[osd + 6] = 1 | 1 << 16;
+        regs[osd + 8] = 1 | 1 << 16;
+        regs[osd + 9] = 4096 | 4096 << 16;
+        let read = |address, size| match (address, size) {
+            (PRIMARY, 4) => Ok(pixels.to_vec()),
+            (SECONDARY, emulator_codec::HEADER_BYTES) => Ok(header.to_vec()),
+            _ => panic!("unexpected read {address:#x} + {size}"),
+        };
+
+        for (converted_osd, order, alpha, expected) in [
+            (
+                ConvertedOsd::default(),
+                PixelOrder::Bgra,
+                Alpha::Straight,
+                [20, 19, 33, 255],
+            ),
+            (
+                ConvertedOsd::Abgr8888Premultiplied,
+                PixelOrder::Abgr,
+                Alpha::Premultiplied,
+                [39, 29, 19, 255],
+            ),
+        ] {
+            let decoder = Decoder {
+                bank: 1,
+                regs: &regs,
+                formats: [Encoding::EmulatorConverted; 4],
+                converted_osd,
+                osd_double_size: false,
+            };
+            let (planes, messages) = decoder.planes(read).unwrap();
+            assert!(messages.is_empty());
+            assert_eq!(planes.len(), 1);
+            let plane = planes[0];
+            assert_eq!((plane.order, plane.alpha), (order, alpha));
+            let mut output = [20, 20, 20, 255];
+            fujimod_framebuffer::raster::composite(read, plane, 1, 1, &mut output).unwrap();
+            assert_eq!(output, expected);
+        }
+    }
+
+    #[test]
     fn physical_decoder_never_accepts_the_emulator_header() {
         let mut regs = vec![0; REGISTER_BYTES / 4];
         regs[2] = 1 << 20;
@@ -519,6 +600,7 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::Unresolved; 4],
+            converted_osd: ConvertedOsd::default(),
             osd_double_size: false,
         };
         let error = d
@@ -545,6 +627,7 @@ mod tests {
                 bank: 0,
                 regs,
                 formats: [Encoding::EmulatorConverted; 4],
+                converted_osd: ConvertedOsd::default(),
                 osd_double_size: false,
             }
             .planes(|address, _| {
@@ -585,6 +668,7 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::EmulatorConverted; 4],
+            converted_osd: ConvertedOsd::default(),
             osd_double_size: false,
         }
         .planes(|_, _| Ok(header.to_vec()))
@@ -612,6 +696,7 @@ mod tests {
             bank: 0,
             regs: &regs,
             formats: [Encoding::EmulatorConverted; 4],
+            converted_osd: ConvertedOsd::default(),
             osd_double_size: false,
         }
         .planes(|_, _| Ok(header.to_vec()))
@@ -690,6 +775,7 @@ mod tests {
             bank,
             regs,
             formats: [Encoding::Unresolved; 4],
+            converted_osd: ConvertedOsd::default(),
             osd_double_size: false,
         }
         .planes(|_, _| panic!("picture groups need no header read"))
@@ -710,6 +796,7 @@ mod tests {
                 bank,
                 regs,
                 formats: [Encoding::Unresolved; 4],
+                converted_osd: ConvertedOsd::default(),
                 osd_double_size: false,
             }
             .planes(|_, _| unreachable!())

@@ -70,12 +70,15 @@ pub struct Display {
     period_ns: Option<u64>,
     raw_formats: [Option<String>; 4],
     #[serde(default)]
+    converted_osd: display::ConvertedOsd,
+    #[serde(default)]
     osd_double_size: bool,
 }
 impl Display {
     fn config(self) -> Result<(u64, display::Config), String> {
         let mut config = display::Config {
             period_ns: self.period_ns,
+            converted_osd: self.converted_osd,
             osd_double_size: self.osd_double_size,
             ..Default::default()
         };

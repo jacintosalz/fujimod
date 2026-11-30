@@ -6,6 +6,18 @@
   "dram_bytes": 2147483648,
   "hardware": {
     "board": {
+      "block_overrides": [
+        {
+          "block_id": "display1",
+          "device": {
+            "model": "display",
+            "picture_layout": null,
+            "video_layout": null,
+            "converted_osd": "abgr8888_premultiplied",
+            "basis": "Rear LCD and EVF share the converted OSD pixmap format"
+          }
+        }
+      ],
       "peripheral_clock_gates": {
         "hdmi-transmitter": {
           "start": "hdmi-sink",

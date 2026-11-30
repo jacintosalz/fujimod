@@ -601,6 +601,7 @@ class BlockDeviceVariant29(TypedDict, total=False):
 class BlockDeviceVariant3(TypedDict, total=False):
     basis: NotRequired[str | None]
     clear_bits: NotRequired[list[HardwareDisplayStatusBits]]
+    converted_osd: NotRequired[ConvertedOsd | None]
     frame_basis: NotRequired[str | None]
     handshake_ticks: NotRequired[int | None]
     model: Required[Literal["display"]]
@@ -2582,6 +2583,9 @@ type ControlRole = Literal["command_control"]
 
 
 type ControlSurface = Literal["top", "rear", "front", "bottom", "lens", "left", "right"]
+
+
+type ConvertedOsd = Literal["bgra8888_straight", "abgr8888_premultiplied"]
 
 
 class CoprocessorWrite(TypedDict, total=False):

@@ -1,4 +1,4 @@
-//! DMA planes, Q12 sampling and straight-alpha pixel composition.
+//! DMA planes, Q12 sampling and pixel composition.
 //! A register model must explicitly select a transport and its geometry.
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,13 @@ pub fn limited_ycbcr_to_rgb([y, cb, cr]: [u8; 3]) -> [u8; 3] {
     let c = |v: i32| ((v + 128) >> 8).clamp(0, 255) as u8;
     [c(y + 409 * cr), c(y - 100 * cb - 208 * cr), c(y + 516 * cb)]
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alpha {
+    #[default]
+    Straight,
+    Premultiplied,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane {
     pub address: u64,
@@ -65,6 +72,7 @@ pub struct Plane {
     pub work_width: u32,
     pub work_height: u32,
     pub order: PixelOrder,
+    pub alpha: Alpha,
 }
 /// Rows captured at the existing scanout phase, before any host composition.
 #[derive(PartialEq)]
@@ -277,10 +285,24 @@ pub fn composite_snapshot(
             };
             let out = &mut rgba[(y as usize * width as usize + x as usize) * 4..][..4];
             let a = c[3] as u32;
-            for n in 0..3 {
-                out[n] = ((c[n] as u32 * a + out[n] as u32 * (255 - a) + 127) / 255) as u8;
+            match p.alpha {
+                Alpha::Straight => {
+                    for n in 0..3 {
+                        out[n] = ((c[n] as u32 * a + out[n] as u32 * (255 - a) + 127) / 255) as u8;
+                    }
+                    out[3] = 255;
+                }
+                Alpha::Premultiplied => {
+                    if a == 0 {
+                        continue;
+                    }
+                    for n in 0..3 {
+                        let background = out[n] as u32 * (255 - a) / 255;
+                        out[n] = (c[n] as u32 + background).min(255) as u8;
+                    }
+                    out[3] = 255;
+                }
             }
-            out[3] = 255;
         }
     }
     Ok(())
@@ -298,6 +320,35 @@ pub fn composite(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn premultiplied_osd_is_transparent_at_zero_alpha_and_blends_once() {
+        let plane = Plane {
+            address: 0,
+            stride: 4,
+            source_x: 0,
+            source_y: 0,
+            source_width: 1,
+            source_height: 1,
+            sampling: None,
+            work_x: 0,
+            work_y: 0,
+            work_width: 1,
+            work_height: 1,
+            order: PixelOrder::Abgr,
+            alpha: Alpha::Premultiplied,
+        };
+        for (source, background, expected) in [
+            ([0, 3, 2, 1], [20, 100, 200, 10], [20, 100, 200, 10]),
+            ([0x80, 64, 64, 64], [20, 100, 200, 255], [73, 113, 163, 255]),
+            ([255, 3, 2, 1], [20, 100, 200, 255], [1, 2, 3, 255]),
+            ([32, 3, 2, 255], [20, 100, 200, 255], [255, 89, 177, 255]),
+        ] {
+            let mut pixel = background;
+            composite(|_, _| Ok(source.to_vec()), plane, 1, 1, &mut pixel).unwrap();
+            assert_eq!(pixel, expected, "source ABGR: {source:?}");
+        }
+    }
 
     #[test]
     fn unscaled_opaque_yuv_matches_identity_sampling_with_clipping() {
@@ -319,6 +370,7 @@ mod tests {
             work_width: 4,
             work_height: 3,
             order: PixelOrder::YyCbCr,
+            alpha: Alpha::Straight,
         };
         let read = |at: u64, bytes: usize| Ok(rows[at as usize / 8][..bytes].to_vec());
         for (width, height) in [(2, 2), (3, 2), (4, 3), (6, 4)] {

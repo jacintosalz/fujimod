@@ -962,6 +962,10 @@ impl Bus {
         if self.external_sources.contains(&id) {
             self.external_wakes.insert(id);
         }
+        self.mark_local(id);
+    }
+    /// Recheck a deadline without claiming that the device changed.
+    fn mark_local(&mut self, id: usize) {
         if !self.dirty[id] {
             self.dirty[id] = true;
             self.touched.push(id);
@@ -1552,12 +1556,14 @@ impl Bus {
         if device >= self.len() {
             return Err("external dependency targets absent device".into());
         }
-        self.touch(device);
+        self.pass = None;
+        self.mark_local(device);
         if self
             .deadline(device, host.now())
             .is_some_and(|at| at <= host.now())
+            && self.advance_dependency(host, device)?
         {
-            self.advance_dependency(host, device)?;
+            self.mark(device);
         }
         self.wake_dependents(host, device)
     }
@@ -1625,7 +1631,7 @@ impl Bus {
                     continue;
                 }
                 self.visited[id] = self.wake_generation;
-                self.mark(id);
+                self.mark_local(id);
                 let deadline = self.deadline(id, host.now());
                 if !deadline.is_some_and(|t| t <= host.now()) {
                     self.pass_deadlines[id] = (self.wake_generation, deadline);
@@ -1634,6 +1640,7 @@ impl Bus {
                     if !self.advance_dependency(host, id)? {
                         continue;
                     }
+                    self.mark(id);
                     self.wake_queue.push(id);
                 }
             }
@@ -2020,6 +2027,45 @@ mod tests {
         assert_eq!(shared.take_external_wakes(), [0]);
         assert!(shared.contains(0x2000, 4));
         assert!(!shared.contains(0x1000, 4));
+    }
+
+    #[test]
+    fn quiet_external_wake_does_not_republish_a_change() {
+        let mut bus = Bus::new(Mode::Strict);
+        let node = bus.register(0x1000, 4, Box::new(Register(0))).unwrap();
+        bus.external_sources([node]);
+        bus.take_external_wakes();
+        bus.wake_external_dependent(&mut Services, node).unwrap();
+        assert!(
+            bus.take_external_wakes().is_empty(),
+            "a quiet wake must not perpetuate a cross-domain cycle"
+        );
+    }
+
+    #[test]
+    fn due_external_wake_republishes_an_advanced_device() {
+        struct Due(bool);
+        impl Device for Due {
+            fn name(&self) -> &'static str {
+                "due"
+            }
+            fn read(&mut self, _: &mut Cx<'_>, _: u64, _: u8) -> u64 {
+                0
+            }
+            fn write(&mut self, _: &mut Cx<'_>, _: u64, _: u8, _: u64) {}
+            fn next_deadline(&self, now: u64) -> Option<u64> {
+                self.0.then_some(now)
+            }
+            fn advance(&mut self, _: &mut Cx<'_>) {
+                self.0 = false;
+            }
+        }
+        let mut bus = Bus::new(Mode::Strict);
+        let node = bus.register(0x1000, 4, Box::new(Due(true))).unwrap();
+        bus.external_sources([node]);
+        bus.take_external_wakes();
+        bus.wake_external_dependent(&mut Services, node).unwrap();
+        assert_eq!(bus.take_external_wakes(), [node]);
     }
 
     struct Register(u64);

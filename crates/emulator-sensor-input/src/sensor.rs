@@ -291,10 +291,10 @@ impl Sensor {
     }
     /// Publish the connected preview CSR words, including after checkpoint restore.
     pub fn update_counter_input(&self, register: impl Fn(u64) -> u32) {
-        if let Some(clock) = &self.7 {
-            if let Some((offset, _)) = clock.when_register_word {
-                clock.input_word.store(register(offset), Ordering::Relaxed);
-            }
+        if let Some(clock) = &self.7
+            && let Some((offset, _)) = clock.when_register_word
+        {
+            clock.input_word.store(register(offset), Ordering::Relaxed);
         }
     }
     fn update_counter_clock(&self, register: impl Fn(u64) -> u32) {
@@ -331,14 +331,13 @@ impl Sensor {
     /// The length of the current frame in ticks: in the decoded readout ([`FrameTiming`]) the
     /// programmed frame length, otherwise `stand_in` (the device's configured period).
     pub fn frame_ticks(&self, stand_in: u64) -> u64 {
-        if let Some(clock) = &self.7 {
-            if clock
+        if let Some(clock) = &self.7
+            && clock
                 .when_register_word
                 .is_none_or(|(_, value)| clock.input_word.load(Ordering::Relaxed) == value)
-                && let Some(period) = *clock.period.lock().unwrap()
-            {
-                return period;
-            }
+            && let Some(period) = *clock.period.lock().unwrap()
+        {
+            return period;
         }
         let Some(timing) = self.5 else {
             return stand_in;

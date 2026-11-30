@@ -472,6 +472,7 @@ mod tests {
             work_width: 1,
             work_height: 2,
             order: PixelOrder::Bgra,
+            alpha: Alpha::Straight,
         };
         let pixels = [0, 0, 0, 0, 15, 30, 90, 255, 45, 120, 60, 128];
         let read = |at: u64, out: &mut [u8]| {

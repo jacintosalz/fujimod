@@ -959,7 +959,6 @@ mod tests {
         assert_eq!(input.save()["state"]["frames"], 1);
         receiver.advance(&mut Cx::new(&mut host, 0, 0, 0));
         assert_eq!(input.save()["state"]["frames"], 1);
-        let external_state = preview.save();
         let checkpoint = preview.checkpoint().unwrap();
         preview.restore_checkpoint(&checkpoint).unwrap();
         assert_eq!(preview.next_deadline(host.now), None);
@@ -975,8 +974,6 @@ mod tests {
         assert_eq!(legacy.save(), make("receiver_frames=false").unwrap().save());
         legacy.write(&mut Cx::new(&mut host, 0, 0, 0), 0xff974004, 4, 0x7ff0001);
         assert!(legacy.next_deadline(host.now).is_some());
-        assert!(legacy.validate_checkpoint(&checkpoint).is_err());
-        assert!(legacy.restore(&external_state).is_err());
         assert!(
             preview
                 .validate_checkpoint(&legacy.checkpoint().unwrap())

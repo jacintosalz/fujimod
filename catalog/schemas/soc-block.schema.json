@@ -2295,6 +2295,13 @@
             "model": {
               "const": "renderer",
               "type": "string"
+            },
+            "preserve_rgba8_pixmap_words": {
+              "description": "Keep the renderer's RGBA8 words when reading back a linear pixmap.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           },
           "required": [

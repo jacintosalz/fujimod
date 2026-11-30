@@ -928,6 +928,7 @@ class BlockDeviceVariant74(TypedDict, total=False):
 class BlockDeviceVariant75(TypedDict, total=False):
     basis: Required[str]
     model: Required[Literal["renderer"]]
+    preserve_rgba8_pixmap_words: NotRequired[bool | None]
 
 
 class BlockDeviceVariant76(TypedDict, total=False):

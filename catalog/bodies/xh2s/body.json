@@ -16,6 +16,14 @@
             "converted_osd": "abgr8888_premultiplied",
             "basis": "Rear LCD and EVF share the converted OSD pixmap format"
           }
+        },
+        {
+          "block_id": "renderer",
+          "device": {
+            "model": "renderer",
+            "basis": "Stock 32-bit panel pixmaps have the renderer's A, B, G, R byte order",
+            "preserve_rgba8_pixmap_words": true
+          }
         }
       ],
       "peripheral_clock_gates": {

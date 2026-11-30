@@ -1925,7 +1925,18 @@ fn block_window(
             "sdhci-uhs2"
         }
         BlockDevice::DisplayOutputLink { .. } => "display-output-link",
-        BlockDevice::Renderer { .. } => "renderer",
+        BlockDevice::Renderer {
+            preserve_rgba8_pixmap_words,
+            ..
+        } => {
+            if let Some(preserve) = preserve_rgba8_pixmap_words {
+                options.insert(
+                    "preserve_rgba8_pixmap_words".into(),
+                    toml::Value::Boolean(*preserve),
+                );
+            }
+            "renderer"
+        }
         BlockDevice::ImagingPhy { .. } => "imaging-phy",
         BlockDevice::ImagingInput { .. } => {
             if body_hardware(selection)
@@ -2951,6 +2962,15 @@ mod dram_tests {
                     .and_then(toml::Value::as_str);
                 assert_eq!(format, expected, "{id}, bank {base:#x}");
             }
+            let renderer = windows
+                .iter()
+                .find(|window| window.kind == "renderer")
+                .unwrap();
+            let preserve = renderer
+                .options
+                .get("preserve_rgba8_pixmap_words")
+                .and_then(toml::Value::as_bool);
+            assert_eq!(preserve, panel_format.map(|_| true), "{id}");
         }
     }
 

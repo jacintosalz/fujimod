@@ -682,6 +682,9 @@ pub enum BlockDevice {
     Renderer {
         /// Declared basis.
         basis: String,
+        /// Keep the renderer's RGBA8 words when reading back a linear pixmap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preserve_rgba8_pixmap_words: Option<bool>,
     },
     /// Imaging PHY page.
     ImagingPhy {

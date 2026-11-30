@@ -308,7 +308,7 @@ fn board_with_clock_gate(released: Vec<bool>, stall: Option<bool>) -> (Board, Re
             )
             .unwrap();
     }
-    let bus = Bus::from_graph(bus::Mode::Strict, devices).unwrap();
+    let bus = Bus::from_graph_one_bus(bus::Mode::Strict, devices).unwrap();
     let board = graph
         .build(
             Options::new(RunEngine::Unicorn).with_translation_cache_size_bytes(1024 * 1024),

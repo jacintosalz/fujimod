@@ -199,6 +199,13 @@ impl FocusFrame {
             return Ok(kept.clone());
         }
         let defocus = focus::sample(now).unwrap_or_default();
+        let right_blur = std::env::var("XT5_SCENE_FOCUS_RIGHT")
+            .ok()
+            .and_then(|text| {
+                let mut optics = focus::host_optics()?;
+                optics.scene = focus::SceneFocus::parse(&text).ok()?;
+                Some(focus::defocus_with(&optics, now)?.blur * FOCUS_WIDTH as f64)
+            });
         let made = match frame::host_scene() {
             None => Self::measure(&[], exposure, 0., window),
             Some(scene) => {
@@ -207,7 +214,13 @@ impl FocusFrame {
                     rgb.extend_from_slice(line);
                     Ok(())
                 })?;
-                Self::measure(&rgb, exposure, defocus.blur * FOCUS_WIDTH as f64, window)
+                Self::measure_regions(
+                    &rgb,
+                    exposure,
+                    defocus.blur * FOCUS_WIDTH as f64,
+                    right_blur,
+                    window,
+                )
             }
         };
         *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, made.clone()));
@@ -221,6 +234,16 @@ impl FocusFrame {
     /// of the defocused raster and, per cell row, lines spread over that row (the filters are
     /// horizontal); its sums are scaled to the lines of a full-frame cell.
     fn measure(rgb: &[u8], exposure: f64, diameter: f64, window: Option<FocusWindow>) -> Self {
+        Self::measure_regions(rgb, exposure, diameter, None, window)
+    }
+
+    fn measure_regions(
+        rgb: &[u8],
+        exposure: f64,
+        diameter: f64,
+        right_diameter: Option<f64>,
+        window: Option<FocusWindow>,
+    ) -> Self {
         static OPTIONS: std::sync::OnceLock<(f64, u32)> = std::sync::OnceLock::new();
         let (gain, aux) = *OPTIONS.get_or_init(|| {
             (
@@ -253,6 +276,7 @@ impl FocusFrame {
             })
             .collect();
         let kernel = fujimod_emulator_imaging::focus::defocus_kernel(diameter);
+        let right_kernel = right_diameter.map(fujimod_emulator_imaging::focus::defocus_kernel);
         // The raster the cells are measured on: the whole frame, or the window's columns and
         // lines (`cell_lines` lines a cell row). Each line is defocused over the whole frame
         // width first, so detail outside a window blurs into it.
@@ -266,6 +290,21 @@ impl FocusFrame {
                 to,
                 raster,
             );
+            if let Some(ref right_kernel) = right_kernel {
+                let mut right = Vec::with_capacity(to - from);
+                fujimod_emulator_imaging::focus::defocus_row(
+                    &light[y * FOCUS_WIDTH..(y + 1) * FOCUS_WIDTH],
+                    right_kernel,
+                    from,
+                    to,
+                    &mut right,
+                );
+                for x in from..to {
+                    if x >= FOCUS_WIDTH / 2 {
+                        raster[at + x - from] = right[x - from];
+                    }
+                }
+            }
             for level in &mut raster[at..] {
                 *level = level.clamp(0., clip);
             }
@@ -1004,6 +1043,33 @@ mod tests {
         );
         let frame = FocusFrame::measure(&raster, 1., 0., Some(moved));
         assert!(frame.cells.iter().all(|v| *v == 0) && frame.filters.iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn split_scene_blurs_each_half_independently() {
+        let stripes: Vec<u8> = (0..FOCUS_WIDTH * FOCUS_LINES)
+            .flat_map(|i| {
+                if ((i % FOCUS_WIDTH) / 16).is_multiple_of(2) {
+                    [30u8; 3]
+                } else {
+                    [220u8; 3]
+                }
+            })
+            .collect();
+        let both_sharp = FocusFrame::measure_regions(&stripes, 1., 0., Some(0.), None);
+        let left_blurred = FocusFrame::measure_regions(&stripes, 1., 40., Some(0.), None);
+        let right_blurred = FocusFrame::measure_regions(&stripes, 1., 0., Some(40.), None);
+        let cell = |f: &FocusFrame, c: usize| {
+            u32::from_le_bytes(f.cells[c * 0x20..c * 0x20 + 4].try_into().unwrap())
+        };
+        assert!(cell(&left_blurred, 2) < cell(&both_sharp, 2));
+        assert_eq!(cell(&left_blurred, 10), cell(&both_sharp, 10));
+        assert_eq!(cell(&right_blurred, 2), cell(&both_sharp, 2));
+        assert!(cell(&right_blurred, 10) < cell(&both_sharp, 10));
+        assert_eq!(
+            FocusFrame::measure(&stripes, 1., 40., None).cells,
+            FocusFrame::measure_regions(&stripes, 1., 40., None, None).cells
+        );
     }
 
     #[test]

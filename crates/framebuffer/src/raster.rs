@@ -216,10 +216,30 @@ pub fn capture_into(
                 || (y - p.work_y) * p.source_height / p.work_height,
                 |q| (y - p.work_y) * q[1] / 4096,
             );
-        if let PixelOrder::BgraRuns { lengths_address, width } = p.order {
-            let address = p.address.checked_add(u64::from(sy) * u64::from(p.stride)).ok_or("OSD DMA overflow")?;
-            let lengths = lengths_address.checked_add(u64::from(sy) * 2).ok_or("OSD line table DMA overflow")?;
-            let decoded = capture_bgra_runs(|a, n| { let mut bytes = vec![0; n]; read(a, &mut bytes)?; Ok(bytes) }, address, lengths, p.stride, width, row_start..row_end)?;
+        if let PixelOrder::BgraRuns {
+            lengths_address,
+            width,
+        } = p.order
+        {
+            let address = p
+                .address
+                .checked_add(u64::from(sy) * u64::from(p.stride))
+                .ok_or("OSD DMA overflow")?;
+            let lengths = lengths_address
+                .checked_add(u64::from(sy) * 2)
+                .ok_or("OSD line table DMA overflow")?;
+            let decoded = capture_bgra_runs(
+                |a, n| {
+                    let mut bytes = vec![0; n];
+                    read(a, &mut bytes)?;
+                    Ok(bytes)
+                },
+                address,
+                lengths,
+                p.stride,
+                width,
+                row_start..row_end,
+            )?;
             row.copy_from_slice(&decoded);
             continue;
         }

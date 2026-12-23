@@ -1078,6 +1078,11 @@ impl Board {
             .set_adc_samples(node, &samples)
             .map_err(error)
     }
+    fn set_audio_amplitudes(&mut self, node: &str, amplitudes: Vec<f64>) -> PyResult<()> {
+        self.session_mut()?
+            .set_audio_amplitudes(node, &amplitudes)
+            .map_err(error)
+    }
     fn gravity_g(&self, node: &str) -> PyResult<Vec<f64>> {
         Ok(self.session()?.gravity_g(node).map_err(error)?.to_vec())
     }

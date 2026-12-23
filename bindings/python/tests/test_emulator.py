@@ -398,6 +398,7 @@ def test_session_facade_validates_inputs_and_returns_typed_observations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     contacts: list[tuple[str, str | None, bool]] = []
+    audio_levels: list[tuple[str, list[float]]] = []
 
     class Native:
         def contact_input(
@@ -412,6 +413,9 @@ def test_session_facade_validates_inputs_and_returns_typed_observations(
         def set_adc_samples(self, node: str, samples: list[int]) -> None:
             assert node == "adc0"
             assert samples == [17, 31]
+
+        def set_audio_amplitudes(self, node: str, amplitudes: list[float]) -> None:
+            audio_levels.append((node, amplitudes))
 
         def gpio_input(self, name: str, port: int, pin: int, high: bool) -> None:
             assert (name, port, pin, high) == ("gpio0", 2, 7, True)
@@ -462,6 +466,14 @@ def test_session_facade_validates_inputs_and_returns_typed_observations(
 
     assert session.adc_samples("adc0") == (0, 1023)
     session.set_adc_samples("adc0", [17, 31])
+    session.set_audio_amplitudes("audio0", (0.75, 0.0))
+    session.set_audio_amplitudes("audio0", [])
+    with pytest.raises(TypeError, match="sequence of numbers"):
+        session.set_audio_amplitudes("audio0", cast(list[float], "0.75"))
+    for invalid_level in [True, -0.1, 1.1, float("nan"), float("inf")]:
+        with pytest.raises(ValueError, match="fractions"):
+            session.set_audio_amplitudes("audio0", [invalid_level])
+    assert audio_levels == [("audio0", [0.75, 0.0]), ("audio0", [])]
     session.gpio_input("gpio0", 2, 7, True)
     session.input_level("key", False)
     session.rotate("dial", -2)

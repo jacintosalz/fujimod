@@ -30,11 +30,13 @@
 //!   is set, with no timeout. Bit 16 reads 1 while `+0x18` bit 0 is set.
 //!
 //! The receive data is a host test signal: silence, or one sine tone at
-//! `tone_hz` in every slot. It is paced at `sample_rate_hz`: a PL330 transfer
-//! through the FIFO takes the time its frames take at that rate, so buffer-done
-//! interrupts arrive at the audio rate (see [`pl330`]). The sample rate is a
+//! `tone_hz` in every slot, with a catalog default amplitude and optional
+//! host overrides per interleaved slot. A PL330 transfer through the FIFO
+//! takes the time its frames take at `sample_rate_hz`, so buffer-done interrupts
+//! arrive at the audio rate (see [`pl330`]). The sample rate is a
 //! declared option: the serial clock dividers are not decoded. Transmit words
 //! are discarded.
+use fujimod_emulator_devices::capability::AudioInput;
 use fujimod_emulator_devices::checkpoint::Checkpoint;
 use fujimod_emulator_devices::graph::{DeviceGraph, DeviceWindow};
 use fujimod_emulator_devices::{Cx, Device};
@@ -54,6 +56,7 @@ const ENABLE: u64 = 0x18;
 const STATUS: u64 = 0x24;
 const FORMAT: u64 = 0x0c;
 const SLOTS: u64 = 0x10;
+const SLOT_MASK: u32 = 0xff;
 /// Plain configuration words: control, format, slot mask, 0x14, enable,
 /// interrupt mask and DMA enable.
 const WORDS: [u64; 7] = [0x08, 0x0c, 0x10, 0x14, 0x18, 0x20, 0x28];
@@ -92,6 +95,18 @@ struct State {
     words: [u32; WORDS.len()],
     /// Receive words delivered since the first enable.
     delivered: u64,
+    /// Host overrides in FIFO order. Missing indices use the catalog default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    slot_amplitudes: Vec<f64>,
+}
+
+fn check_amplitudes(amplitudes: &[f64]) -> Result<(), String> {
+    if amplitudes.len() > SLOT_MASK.count_ones() as usize
+        || amplitudes.iter().any(|a| !(0.0..=1.0).contains(a))
+    {
+        return Err("audio-serial requires at most eight amplitudes in 0..=1".into());
+    }
+    Ok(())
 }
 
 struct Inner {
@@ -114,7 +129,7 @@ impl Inner {
         if self.bits() <= 16 { 2 } else { 4 }
     }
     fn slots(&self) -> u64 {
-        match (self.word(SLOTS) & 0xff).count_ones() {
+        match (self.word(SLOTS) & SLOT_MASK).count_ones() {
             0 => 2,
             n => u64::from(n),
         }
@@ -123,18 +138,26 @@ impl Inner {
     fn next_word(&mut self) -> Vec<u8> {
         let index = self.state.delivered;
         self.state.delivered += 1;
-        let frame = index / self.slots();
+        let slots = self.slots();
+        let frame = index / slots;
+        let slot = (index % slots) as usize;
         let bits = self.bits().clamp(8, 32);
         let full = ((1u64 << (bits - 1)) - 1) as f64;
         let s = &self.signal;
-        let value = if s.tone_hz == 0 || s.tone_amplitude == 0.0 {
+        let amplitude = self
+            .state
+            .slot_amplitudes
+            .get(slot)
+            .copied()
+            .unwrap_or(s.tone_amplitude);
+        let value = if s.tone_hz == 0 || amplitude == 0.0 {
             0
         } else {
             // The phase wraps per tone period so it stays exact over long runs.
             let period = u64::from(s.sample_rate_hz);
             let phase = (frame * u64::from(s.tone_hz)) % period;
             let angle = std::f64::consts::TAU * phase as f64 / period as f64;
-            (angle.sin() * s.tone_amplitude * full).round() as i64
+            (angle.sin() * amplitude * full).round() as i64
         };
         match self.word_bytes() {
             2 => (value as i16).to_le_bytes().to_vec(),
@@ -177,7 +200,21 @@ impl AudioSerial {
     }
 }
 
+impl AudioInput for AudioSerial {
+    fn set_audio_amplitudes(&mut self, amplitudes: &[f64]) -> Result<(), String> {
+        check_amplitudes(amplitudes)?;
+        self.lock().state.slot_amplitudes = amplitudes.to_vec();
+        Ok(())
+    }
+}
+
 impl Device for AudioSerial {
+    fn audio_input(&self) -> Option<&(dyn AudioInput + 'static)> {
+        Some(self)
+    }
+    fn audio_input_mut(&mut self) -> Option<&mut (dyn AudioInput + 'static)> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "audio-serial"
     }
@@ -220,7 +257,9 @@ impl Device for AudioSerial {
         serde_json::to_value(&self.lock().state).unwrap_or(Value::Null)
     }
     fn restore(&mut self, value: &Value) -> Result<(), String> {
-        self.lock().state = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let state: State = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        check_amplitudes(&state.slot_amplitudes)?;
+        self.lock().state = state;
         Ok(())
     }
     fn checkpoint(&self) -> Result<Checkpoint, String> {
@@ -231,11 +270,11 @@ impl Device for AudioSerial {
         if !saved.children().is_empty() || !saved.blobs().is_empty() {
             return Err("audio-serial snapshot has unexpected parts".into());
         }
-        let (signal, _): (Signal, State) = saved.decode(self.name())?;
+        let (signal, state): (Signal, State) = saved.decode(self.name())?;
         if signal != self.lock().signal {
             return Err("audio-serial snapshot signal differs".into());
         }
-        Ok(())
+        check_amplitudes(&state.slot_amplitudes)
     }
     fn restore_checkpoint(&mut self, saved: &Checkpoint) -> Result<(), String> {
         self.validate_checkpoint(saved)?;
@@ -511,6 +550,88 @@ mod tests {
         moved.retain(|w| w.kind == "audio-serial");
         moved[0].base = 0xff920000;
         assert!(register_all(&mut DeviceGraph::new(), &moved).is_err());
+    }
+
+    #[test]
+    fn checkpoint_restores_per_slot_amplitudes_and_position() {
+        let mut serial = AudioSerial::new(SERIAL, tone()).unwrap();
+        let mut h = host();
+        open(&mut serial, &mut h, 0xf);
+        serial.fifo().read(SERIAL, 12 * 4).unwrap();
+        let mut state = serial.save();
+        state["slot_amplitudes"] = serde_json::json!([1.0, 0.0]);
+        serial.restore(&state).unwrap();
+
+        let mut restored = AudioSerial::new(SERIAL, tone()).unwrap();
+        restored
+            .restore_checkpoint(&serial.checkpoint().unwrap())
+            .unwrap();
+        assert_eq!(i16s(&restored.fifo().read(SERIAL, 4).unwrap()), [32767, 0]);
+    }
+
+    #[test]
+    fn checkpoint_restores_four_slots_with_catalog_defaults_for_unspecified_slots() {
+        let mut serial = AudioSerial::new(SERIAL, tone()).unwrap();
+        let mut h = host();
+        open(&mut serial, &mut h, 0xf);
+        write(&mut serial, &mut h, SERIAL + SLOTS, 0xf);
+        serial.fifo().read(SERIAL, 12 * 8).unwrap();
+        let mut state = serial.save();
+        state["slot_amplitudes"] = serde_json::json!([0.0, 0.25, 1.0]);
+        serial.restore(&state).unwrap();
+
+        assert_eq!(
+            i16s(&serial.fifo().read(SERIAL, 8).unwrap()),
+            [0, 8192, 32767, 16384]
+        );
+    }
+
+    #[test]
+    fn live_levels_reach_the_dma_fifo_without_resetting_phase() {
+        let mut serial = AudioSerial::new(SERIAL, tone()).unwrap();
+        let mut h = host();
+        open(&mut serial, &mut h, 0xf);
+        let fifo = serial.fifo();
+        let peak_offset = 12 * 4;
+        fifo.read(SERIAL, peak_offset).unwrap();
+        serial.set_audio_amplitudes(&[1.0, 0.0]).unwrap();
+        assert_eq!(i16s(&fifo.read(SERIAL, 4).unwrap()), [32767, 0]);
+
+        assert!(serial.set_audio_amplitudes(&[0.0, f64::NAN]).is_err());
+        assert!(serial.set_audio_amplitudes(&[1.0; 9]).is_err());
+        fifo.read(SERIAL, 47 * 4).unwrap();
+        assert_eq!(i16s(&fifo.read(SERIAL, 4).unwrap()), [32767, 0]);
+
+        serial.set_audio_amplitudes(&[0.0, 1.0]).unwrap();
+        fifo.read(SERIAL, 47 * 4).unwrap();
+        assert_eq!(i16s(&fifo.read(SERIAL, 4).unwrap()), [0, 32767]);
+
+        serial.set_audio_amplitudes(&[]).unwrap();
+        fifo.read(SERIAL, 47 * 4).unwrap();
+        assert_eq!(i16s(&fifo.read(SERIAL, 4).unwrap()), [16384, 16384]);
+    }
+
+    #[test]
+    fn invalid_levels_in_saved_state_leave_the_live_input_unchanged() {
+        let mut serial = AudioSerial::new(SERIAL, tone()).unwrap();
+        let mut h = host();
+        open(&mut serial, &mut h, 0xf);
+        serial.set_audio_amplitudes(&[0.25, 1.0]).unwrap();
+        serial.fifo().read(SERIAL, 12 * 4).unwrap();
+        let original = serial.lock().state.clone();
+
+        let mut json = serial.save();
+        json["slot_amplitudes"] = serde_json::json!([0.0, 1.1]);
+        assert!(serial.restore(&json).is_err());
+        assert_eq!(serial.lock().state, original);
+
+        let malformed = State {
+            slot_amplitudes: vec![1.0; 9],
+            ..original.clone()
+        };
+        let checkpoint = Checkpoint::encode(serial.name(), &(tone(), malformed)).unwrap();
+        assert!(serial.restore_checkpoint(&checkpoint).is_err());
+        assert_eq!(serial.lock().state, original);
     }
 
     #[test]

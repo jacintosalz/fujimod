@@ -415,6 +415,12 @@ pub trait Device: Send + std::any::Any {
     ) -> Option<&mut (dyn crate::capability::AnalogInputs + 'static)> {
         None
     }
+    fn audio_input(&self) -> Option<&(dyn crate::capability::AudioInput + 'static)> {
+        None
+    }
+    fn audio_input_mut(&mut self) -> Option<&mut (dyn crate::capability::AudioInput + 'static)> {
+        None
+    }
     fn gravity_input(&self) -> Option<&(dyn crate::capability::GravityInput + 'static)> {
         None
     }

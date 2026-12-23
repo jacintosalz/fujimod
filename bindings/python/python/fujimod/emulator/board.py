@@ -1220,6 +1220,27 @@ class Session:
             raise ValueError("ADC samples must be unsigned 16-bit integers")
         self._native_board().set_adc_samples(self._node(node), list(values))
 
+    def set_audio_amplitudes(self, node: str, amplitudes: Sequence[float]) -> None:
+        """Set up to eight peak amplitudes (0 to 1) in audio FIFO slot order.
+
+        The node must model a serial audio input. Unspecified slots keep
+        the configured amplitude. An empty sequence clears all overrides.
+        This preserves the configured frequency and the current sample position.
+        """
+        if isinstance(amplitudes, (str, bytes, bytearray)) or not isinstance(
+            amplitudes, Sequence
+        ):
+            raise TypeError("amplitudes must be a sequence of numbers")
+        values = tuple(amplitudes)
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not 0 <= value <= 1
+            for value in values
+        ):
+            raise ValueError("audio amplitudes must be fractions in 0..=1")
+        self._native_board().set_audio_amplitudes(self._node(node), list(values))
+
     def gravity_g(self, node: str) -> tuple[float, float, float]:
         """Return the external gravity input at an attached accelerometer."""
         x, y, z = self._native_board().gravity_g(self._node(node))

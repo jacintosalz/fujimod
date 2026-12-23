@@ -14,7 +14,7 @@ pub struct Panel {
     pub confirmation: super::contact_driver::Spec,
 }
 use fujimod_emulator_devices::capability::{
-    AnalogInputs, GpioInputs, GravityInput, LensApertureRing, LensMount, LensZoomRing,
+    AnalogInputs, AudioInput, GpioInputs, GravityInput, LensApertureRing, LensMount, LensZoomRing,
     ProximityInput, SerialStatus, TouchPanel,
 };
 
@@ -105,6 +105,13 @@ impl Session {
                     adc.set_sample(channel, value)?;
                 }
                 Ok(())
+            })
+    }
+    /// Set live serial audio levels while leaving the waveform and timing in place.
+    pub fn set_audio_amplitudes(&mut self, node: &str, amplitudes: &[f64]) -> Result<(), String> {
+        self.board
+            .edit_capability::<dyn AudioInput, _>(self.node(node)?, |audio| {
+                audio.set_audio_amplitudes(amplitudes)
             })
     }
     pub fn gravity_g(&self, node: &str) -> Result<[f64; 3], String> {

@@ -25,6 +25,21 @@ impl Capability for dyn AnalogInputs {
     }
 }
 
+/// Peak amplitudes of a synthetic serial audio input, in interleaved slot order.
+pub trait AudioInput {
+    /// Replace all slot overrides with fractions of full scale. Unspecified
+    /// slots use the configured default. An empty slice clears the overrides.
+    fn set_audio_amplitudes(&mut self, amplitudes: &[f64]) -> Result<(), String>;
+}
+impl Capability for dyn AudioInput {
+    fn of(device: &dyn Device) -> Option<&Self> {
+        device.audio_input()
+    }
+    fn of_mut(device: &mut dyn Device) -> Option<&mut Self> {
+        device.audio_input_mut()
+    }
+}
+
 /// Externally supplied gravity at an attached accelerometer, in sensor axes
 /// expressed as multiples of standard gravity.
 pub trait GravityInput {
